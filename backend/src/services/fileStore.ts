@@ -2,7 +2,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import { nanoid } from 'nanoid'
 import { config } from '../config.js'
-import type { Project, ProjectDetail, ProjectSummary, Shot, ShotVersion } from '../types.js'
+import type { BackupSummary, Project, ProjectDetail, ProjectSummary, Shot, ShotVersion } from '../types.js'
 
 function nowIso() {
   return new Date().toISOString()
@@ -31,6 +31,59 @@ function shotFile(projectId: string, shotId: string) {
 
 function projectFile(projectId: string) {
   return path.join(projectDir(projectId), 'project.json')
+}
+
+function backupsDir(projectId: string) {
+  return path.join(projectDir(projectId), 'backups')
+}
+
+function backupFile(projectId: string, backupId: string) {
+  return path.join(backupsDir(projectId), `${backupId}.json`)
+}
+
+async function atomicWriteJson(filePath: string, value: unknown) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${nanoid(6)}.tmp`
+  await fs.writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  await fs.rename(tmpPath, filePath)
+}
+
+async function safeReadJson<T>(filePath: string): Promise<T | null> {
+  try {
+    return JSON.parse(await fs.readFile(filePath, 'utf8')) as T
+  } catch {
+    return null
+  }
+}
+
+async function cleanupBackups(projectId: string) {
+  try {
+    const entries = await fs.readdir(backupsDir(projectId))
+    const jsonFiles = entries.filter((name) => name.endsWith('.json')).sort().reverse()
+    await Promise.all(jsonFiles.slice(50).map((name) => fs.rm(path.join(backupsDir(projectId), name), { force: true })))
+  } catch {
+    // 没有备份目录时无需处理。
+  }
+}
+
+async function snapshotProject(projectId: string, reason: string) {
+  const project = await safeReadJson<Project>(projectFile(projectId))
+  if (!project) return
+  const shots: Shot[] = []
+  for (const shotId of project.shot_order ?? []) {
+    const shot = await safeReadJson<Shot>(shotFile(projectId, shotId))
+    if (shot) shots.push(shot)
+  }
+  const createdAt = nowIso()
+  const backupId = `${createdAt.replace(/[:.]/g, '-')}_${nanoid(6)}`
+  await atomicWriteJson(backupFile(projectId, backupId), {
+    id: backupId,
+    created_at: createdAt,
+    reason,
+    project,
+    shots,
+  })
+  await cleanupBackups(projectId)
 }
 
 export function versionMediaUrl(projectId: string, shotId: string, filename: string) {
@@ -77,6 +130,7 @@ export async function createProject(title: string): Promise<Project> {
     id: `proj_${nanoid(10)}`,
     title,
     script: '',
+    worldview: '',
     shot_order: [],
     created_at: timestamp,
     updated_at: timestamp,
@@ -98,13 +152,15 @@ export async function readProject(projectId: string): Promise<Project> {
   return {
     ...project,
     script: project.script ?? '',
+    worldview: project.worldview ?? '',
     shot_order: project.shot_order ?? [],
   }
 }
 
 export async function writeProject(project: Project) {
+  await snapshotProject(project.id, '保存项目前自动备份')
   await fs.mkdir(projectDir(project.id), { recursive: true })
-  await fs.writeFile(projectFile(project.id), `${JSON.stringify(project, null, 2)}\n`, 'utf8')
+  await atomicWriteJson(projectFile(project.id), project)
 }
 
 export async function readShots(projectId: string): Promise<Shot[]> {
@@ -145,8 +201,9 @@ export async function readShot(projectId: string, shotId: string): Promise<Shot>
 }
 
 export async function writeShot(shot: Shot) {
+  await snapshotProject(shot.project_id, '保存镜头前自动备份')
   await fs.mkdir(shotDir(shot.project_id, shot.id), { recursive: true })
-  await fs.writeFile(shotFile(shot.project_id, shot.id), `${JSON.stringify(shot, null, 2)}\n`, 'utf8')
+  await atomicWriteJson(shotFile(shot.project_id, shot.id), shot)
 }
 
 export async function replaceShots(projectId: string, inputs: Array<Partial<Shot> & Pick<Shot, 'description' | 'prompt'>>) {
@@ -314,4 +371,41 @@ export async function deleteShotVersion(projectId: string, shotId: string, versi
 export function resolveVersionPath(projectId: string, shotId: string, filename: string) {
   const safeFile = path.basename(filename)
   return path.join(shotDir(projectId, shotId), 'versions', safeFile)
+}
+
+export async function listBackups(projectId: string): Promise<BackupSummary[]> {
+  await readProject(projectId)
+  try {
+    const entries = await fs.readdir(backupsDir(projectId))
+    const backups: BackupSummary[] = []
+    for (const entry of entries.filter((name) => name.endsWith('.json'))) {
+      const backup = await safeReadJson<{ id: string; created_at: string; reason: string; shots?: Shot[] }>(
+        path.join(backupsDir(projectId), entry)
+      )
+      if (!backup) continue
+      backups.push({
+        id: backup.id,
+        created_at: backup.created_at,
+        reason: backup.reason,
+        shot_count: backup.shots?.length ?? 0,
+      })
+    }
+    return backups.sort((a, b) => b.created_at.localeCompare(a.created_at))
+  } catch {
+    return []
+  }
+}
+
+export async function restoreBackup(projectId: string, backupId: string): Promise<ProjectDetail> {
+  const backup = await safeReadJson<{ project: Project; shots: Shot[] }>(backupFile(projectId, path.basename(backupId, '.json')))
+  if (!backup || backup.project.id !== projectId) throw new Error('BACKUP_NOT_FOUND')
+
+  await snapshotProject(projectId, '恢复备份前自动备份当前状态')
+  await atomicWriteJson(projectFile(projectId), backup.project)
+  await fs.mkdir(shotsDir(projectId), { recursive: true })
+  // 只恢复 JSON，不删除镜头目录，避免把已经上传的图片版本误删。
+  for (const shot of backup.shots) {
+    await atomicWriteJson(shotFile(projectId, shot.id), shot)
+  }
+  return readProjectDetail(projectId)
 }

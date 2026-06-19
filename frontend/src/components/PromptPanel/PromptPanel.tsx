@@ -1,83 +1,155 @@
-import { Copy } from 'lucide-react'
-import type { Shot } from '../../types'
+import { Copy, Maximize2, Wand2, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { polishPromptGrid } from '../../api'
+import type { PromptGrid, Shot } from '../../types'
 
 interface PromptPanelProps {
+  projectId: string
   shots: Shot[]
+  promptGrids: PromptGrid[]
+  gridsLoading?: boolean
   selectedShotId?: string
   onSelect: (shotId: string) => void
 }
 
-function mentionLabel(type: string) {
-  if (type === 'character') return '角色'
-  if (type === 'scene') return '场景'
-  return '道具'
-}
+type PolishStatus = 'idle' | 'loading' | 'done' | 'error'
 
-function promptText(shot: Shot) {
-  const mentions = shot.asset_mentions
-    .map((item) => `@${mentionLabel(item.type)}:${item.name}${item.note ? ` (${item.note})` : ''}`)
-    .join(' ')
-  return [
-    `镜头号：${shot.shot_code}`,
-    shot.scene ? `场景：${shot.scene}` : '',
-    shot.script_text ? `剧本：${shot.script_text}` : '',
-    `画面描述：${shot.description}`,
-    mentions ? `资产说明：${mentions}` : '',
-    `提示词：${shot.prompt}`,
-    shot.director_note ? `导演意见：${shot.director_note}` : '',
-  ].filter(Boolean).join('\n')
-}
+export function PromptPanel({ projectId, shots, promptGrids, gridsLoading }: PromptPanelProps) {
+  const [polishedPrompts, setPolishedPrompts] = useState<Record<string, string>>({})
+  const [polishStatus, setPolishStatus] = useState<Record<string, PolishStatus>>({})
+  const [activeGridId, setActiveGridId] = useState('')
+  const [fullscreenOpen, setFullscreenOpen] = useState(false)
 
-export function PromptPanel({ shots, selectedShotId, onSelect }: PromptPanelProps) {
-  const selected = shots.find((shot) => shot.id === selectedShotId) ?? shots[0]
-  const copyOne = async () => {
-    if (selected) await navigator.clipboard.writeText(promptText(selected))
+  useEffect(() => {
+    if (!promptGrids.length) {
+      setActiveGridId('')
+      return
+    }
+    if (!promptGrids.some((grid) => grid.grid_id === activeGridId)) {
+      setActiveGridId(promptGrids[0].grid_id)
+    }
+  }, [activeGridId, promptGrids])
+
+  const activeGrid = useMemo(
+    () => promptGrids.find((grid) => grid.grid_id === activeGridId) ?? promptGrids[0],
+    [activeGridId, promptGrids],
+  )
+
+  const gridText = (grid: PromptGrid) => polishedPrompts[grid.grid_id] || grid.prompt
+
+  const copyAllGrids = async () => {
+    await navigator.clipboard.writeText(promptGrids.map((grid) => gridText(grid)).join('\n\n====================\n\n'))
   }
-  const copyAll = async () => {
-    await navigator.clipboard.writeText(shots.map(promptText).join('\n\n---\n\n'))
+  const copyGrid = async (grid: PromptGrid) => {
+    await navigator.clipboard.writeText(gridText(grid))
   }
+  const polishGrid = async (grid: PromptGrid) => {
+    setPolishStatus((current) => ({ ...current, [grid.grid_id]: 'loading' }))
+    try {
+      const result = await polishPromptGrid(projectId, grid.grid_id)
+      setPolishedPrompts((current) => ({ ...current, [grid.grid_id]: result.prompt }))
+      setPolishStatus((current) => ({ ...current, [grid.grid_id]: 'done' }))
+    } catch {
+      setPolishStatus((current) => ({ ...current, [grid.grid_id]: 'error' }))
+    }
+  }
+  const statusLabel = (grid: PromptGrid) => {
+    const status = polishStatus[grid.grid_id] || 'idle'
+    if (status === 'loading') return '润色中'
+    if (status === 'done') return '已润色'
+    if (status === 'error') return '润色失败'
+    return '未润色'
+  }
+  const activeText = activeGrid ? gridText(activeGrid) : ''
+  const activeStatus = activeGrid ? polishStatus[activeGrid.grid_id] || 'idle' : 'idle'
 
   return (
     <aside className="prompt-panel">
       <div className="panel-title">
         <div>
-          <h2>提示词</h2>
-          <p>制作人员复制到外部工具使用。</p>
+          <h2>多宫格提示词</h2>
+          <p>按九宫格组查看和复制，单镜头提示词留在后台作为素材。</p>
         </div>
-        <button className="secondary-button" onClick={copyAll} disabled={!shots.length}>
+        <button className="secondary-button" onClick={copyAllGrids} disabled={!promptGrids.length}>
           <Copy size={15} />
-          全部复制
+          复制全部多宫格
         </button>
       </div>
-      <div className="prompt-list">
-        {shots.map((shot) => (
-          <button
-            key={shot.id}
-            className={shot.id === selected?.id ? 'prompt-list-item active' : 'prompt-list-item'}
-            onClick={() => onSelect(shot.id)}
-          >
-            <span>{shot.shot_code}</span>
-            <strong>{shot.scene || shot.description || '未命名镜头'}</strong>
-          </button>
-        ))}
-      </div>
-      {selected ? (
-        <div className="prompt-detail">
-          <div className="asset-tags">
-            {selected.asset_mentions.map((item, index) => (
-              <span key={`${item.type}-${item.name}-${index}`} className={`asset-tag ${item.type}`}>
-                @{mentionLabel(item.type)}:{item.name}
-              </span>
+      {gridsLoading ? (
+        <div className="empty-state">正在生成多宫格提示词</div>
+      ) : promptGrids.length ? (
+        <>
+          <div className="grid-tabs" role="tablist" aria-label="九宫格提示词切换">
+            {promptGrids.map((grid) => (
+              <button
+                key={grid.grid_id}
+                className={grid.grid_id === activeGrid?.grid_id ? 'grid-tab active' : 'grid-tab'}
+                onClick={() => setActiveGridId(grid.grid_id)}
+              >
+                <strong>第 {grid.index} 组</strong>
+                <span>{grid.panel_count} 宫格 · {grid.layout}</span>
+              </button>
             ))}
           </div>
-          <textarea readOnly value={promptText(selected)} />
-          <button className="primary-button" onClick={copyOne}>
-            <Copy size={16} />
-            复制当前镜头
-          </button>
-        </div>
+
+          {activeGrid && (
+            <div className="prompt-detail prompt-detail-focused">
+              <div className="grid-prompt-workspace">
+                <div className="grid-prompt-toolbar">
+                  <div>
+                    <h3>第 {activeGrid.index} 组 · {activeGrid.panel_count} 宫格 · {activeGrid.layout}</h3>
+                    <p>{activeGrid.scene} · {activeGrid.summary}</p>
+                    <small className={`polish-status ${activeStatus}`}>{statusLabel(activeGrid)}</small>
+                  </div>
+                  <div className="grid-card-actions">
+                    <button
+                      className="secondary-button"
+                      disabled={activeStatus === 'loading'}
+                      onClick={() => polishGrid(activeGrid)}
+                    >
+                      <Wand2 size={15} />
+                      AI 润色
+                    </button>
+                    <button className="secondary-button" onClick={() => copyGrid(activeGrid)}>
+                      <Copy size={15} />
+                      复制
+                    </button>
+                    <button className="secondary-button" onClick={() => setFullscreenOpen(true)}>
+                      <Maximize2 size={15} />
+                      全屏
+                    </button>
+                  </div>
+                </div>
+                <textarea className="grid-prompt-main-textarea" readOnly value={activeText} />
+              </div>
+            </div>
+          )}
+
+          {fullscreenOpen && activeGrid && (
+            <div className="modal-backdrop" onClick={() => setFullscreenOpen(false)}>
+              <div className="prompt-fullscreen-dialog" onClick={(event) => event.stopPropagation()}>
+                <div className="preview-header">
+                  <div>
+                    <strong>第 {activeGrid.index} 组 · {activeGrid.panel_count} 宫格 · {activeGrid.layout}</strong>
+                    <span>{activeGrid.scene}</span>
+                  </div>
+                  <div className="grid-card-actions">
+                    <button className="secondary-button" onClick={() => copyGrid(activeGrid)}>
+                      <Copy size={15} />
+                      复制
+                    </button>
+                    <button className="icon-button" title="关闭" onClick={() => setFullscreenOpen(false)}>
+                      <X size={18} />
+                    </button>
+                  </div>
+                </div>
+                <textarea className="prompt-fullscreen-textarea" readOnly value={activeText} />
+              </div>
+            </div>
+          )}
+        </>
       ) : (
-        <div className="empty-state">还没有镜头</div>
+        <div className="empty-state">{shots.length ? '还没有可生成多宫格的镜头' : '还没有镜头'}</div>
       )}
     </aside>
   )

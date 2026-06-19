@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, MessageSquareText, TableProperties } from 'lucide-react'
-import { Link, useParams } from 'react-router-dom'
+import { DatabaseBackup, FileText, MessageSquareText, TableProperties } from 'lucide-react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   approveShotVersion,
   createShot,
   deleteShot,
   deleteShotVersion,
   getProject,
+  getPromptGrids,
+  listBackups,
   me,
+  restoreBackup,
   unapproveShotVersion,
   updateShot,
   uploadShotImage,
@@ -23,16 +26,36 @@ type WorkspaceTab = 'review' | 'prompt'
 
 export function ProjectWorkspacePage() {
   const { projectId = '' } = useParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('review')
+  const initialTab = searchParams.get('tab') === 'prompt' ? 'prompt' : 'review'
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab)
   const [preview, setPreview] = useState<{ src: string; title: string }>()
+  const [backupOpen, setBackupOpen] = useState(false)
   const selectedShotId = useUiStore((state) => state.selectedShotId)
   const setSelectedShotId = useUiStore((state) => state.setSelectedShotId)
   const user = useQuery({ queryKey: ['me'], queryFn: me })
   const project = useQuery({ queryKey: ['project', projectId], queryFn: () => getProject(projectId), enabled: Boolean(projectId) })
+  const promptGrids = useQuery({
+    queryKey: ['prompt-grids', projectId, project.data?.updated_at],
+    queryFn: () => getPromptGrids(projectId),
+    enabled: Boolean(projectId) && activeTab === 'prompt',
+  })
+  const backups = useQuery({
+    queryKey: ['backups', projectId],
+    queryFn: () => listBackups(projectId),
+    enabled: Boolean(projectId) && backupOpen && user.data?.role === 'admin',
+  })
 
   const canReview = user.data?.role === 'admin' || user.data?.role === 'director'
+  const canEditPrompt = user.data?.role === 'admin'
   const canUpload = user.data?.role === 'admin' || user.data?.role === 'artist'
+
+  const changeTab = (tab: WorkspaceTab) => {
+    setActiveTab(tab)
+    if (tab === 'prompt') setSearchParams({ tab: 'prompt' })
+    else setSearchParams({})
+  }
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['project', projectId] })
   const createMutation = useMutation({
@@ -71,6 +94,13 @@ export function ProjectWorkspacePage() {
     mutationFn: ({ shot, version }: { shot: Shot; version: number }) => unapproveShotVersion(projectId, shot.id, version),
     onSuccess: invalidate,
   })
+  const restoreMutation = useMutation({
+    mutationFn: (backupId: string) => restoreBackup(projectId, backupId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['project', projectId] })
+      queryClient.invalidateQueries({ queryKey: ['backups', projectId] })
+    },
+  })
 
   const selected = useMemo(() => {
     const shots = project.data?.shots ?? []
@@ -87,26 +117,64 @@ export function ProjectWorkspacePage() {
           <h1>{project.data.title}</h1>
           <p>审核表格确认分镜，提示词面板供制作人员复制到外部工具。</p>
         </div>
-        <Link className="secondary-button" to={`/projects/${projectId}/script`}>
-          <FileText size={16} />
-          剧本
-        </Link>
+        <div className="actions">
+          {user.data?.role === 'admin' && (
+            <button className="secondary-button" onClick={() => setBackupOpen((open) => !open)}>
+              <DatabaseBackup size={16} />
+              备份
+            </button>
+          )}
+          <Link className="secondary-button" to={`/projects/${projectId}/script`}>
+            <FileText size={16} />
+            剧本
+          </Link>
+        </div>
       </div>
 
+      {backupOpen && (
+        <div className="backup-panel">
+          <div>
+            <h2>自动备份</h2>
+            <p>系统保存前会保留最近 50 个 JSON 快照，恢复不会删除已上传图片。</p>
+          </div>
+          {backups.isLoading ? (
+            <span className="muted">读取备份中</span>
+          ) : backups.data?.length ? (
+            <div className="backup-list">
+              {backups.data.slice(0, 8).map((backup) => (
+                <div key={backup.id} className="backup-item">
+                  <span>{new Date(backup.created_at).toLocaleString()} · {backup.shot_count} 镜头</span>
+                  <small>{backup.reason}</small>
+                  <button
+                    className="secondary-button"
+                    disabled={restoreMutation.isPending}
+                    onClick={() => window.confirm('恢复这个备份？当前状态会先自动备份。') && restoreMutation.mutate(backup.id)}
+                  >
+                    恢复
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="muted">还没有备份。修改并保存项目后会自动生成。</span>
+          )}
+        </div>
+      )}
+
       <div className="workspace-tabs" role="tablist" aria-label="工作区切换">
-        <button className={activeTab === 'review' ? 'workspace-tab active' : 'workspace-tab'} onClick={() => setActiveTab('review')}>
+        <button className={activeTab === 'review' ? 'workspace-tab active' : 'workspace-tab'} onClick={() => changeTab('review')}>
           <TableProperties size={17} />
           审核表格
         </button>
-        <button className={activeTab === 'prompt' ? 'workspace-tab active' : 'workspace-tab'} onClick={() => setActiveTab('prompt')}>
+        <button className={activeTab === 'prompt' ? 'workspace-tab active' : 'workspace-tab'} onClick={() => changeTab('prompt')}>
           <MessageSquareText size={17} />
           提示词面板
         </button>
       </div>
 
-      {(createMutation.error || updateMutation.error || uploadMutation.error || approveMutation.error || unapproveMutation.error || deleteVersionMutation.error) && (
+      {(createMutation.error || updateMutation.error || uploadMutation.error || approveMutation.error || unapproveMutation.error || deleteVersionMutation.error || restoreMutation.error) && (
         <div className="error-banner">
-          {createMutation.error?.message || updateMutation.error?.message || uploadMutation.error?.message || approveMutation.error?.message || unapproveMutation.error?.message || deleteVersionMutation.error?.message}
+          {createMutation.error?.message || updateMutation.error?.message || uploadMutation.error?.message || approveMutation.error?.message || unapproveMutation.error?.message || deleteVersionMutation.error?.message || restoreMutation.error?.message}
         </div>
       )}
 
@@ -114,10 +182,11 @@ export function ProjectWorkspacePage() {
         <ReviewTable
           project={project.data}
           canReview={canReview}
+          canEditPrompt={canEditPrompt}
           canUpload={canUpload}
           onCreateShot={(afterShot) => createMutation.mutate(afterShot)}
           onDeleteShot={(shot) => window.confirm(`删除镜头 ${shot.shot_code}？`) && deleteMutation.mutate(shot)}
-          onUpdateShot={(shot, patch) => updateMutation.mutate({ shot, patch })}
+          onUpdateShot={(shot, patch) => updateMutation.mutateAsync({ shot, patch })}
           onUpload={(shot, file) => uploadMutation.mutate({ shot, file })}
           onDeleteVersion={(shot, version) => window.confirm(`删除 ${shot.shot_code} 的 v${version} 候选图？`) && deleteVersionMutation.mutate({ shot, version })}
           onApprove={(shot, version) => approveMutation.mutate({ shot, version })}
@@ -127,7 +196,10 @@ export function ProjectWorkspacePage() {
         />
       ) : (
         <PromptPanel
+          projectId={projectId}
           shots={project.data.shots}
+          promptGrids={promptGrids.data ?? []}
+          gridsLoading={promptGrids.isLoading}
           selectedShotId={selected?.id}
           onSelect={setSelectedShotId}
         />

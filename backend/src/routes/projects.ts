@@ -4,12 +4,15 @@ import { requireRole, requireUser } from '../services/authStore.js'
 import {
   createProject,
   deleteProject,
+  listBackups,
   listProjects,
   readProject,
   readProjectDetail,
   replaceShots,
+  restoreBackup,
   writeProject,
 } from '../services/fileStore.js'
+import { buildPromptGrids, findPromptGridSource, polishPromptGrid } from '../services/promptGridBuilder.js'
 
 export async function projectsRoutes(fastify: FastifyInstance) {
   fastify.get('/projects', async (request, reply) => {
@@ -33,6 +36,54 @@ export async function projectsRoutes(fastify: FastifyInstance) {
     }
   })
 
+  fastify.get<{ Params: { id: string } }>('/projects/:id/prompt-grids', async (request, reply) => {
+    if (!requireUser(request, reply)) return reply
+    try {
+      const detail = await readProjectDetail(request.params.id)
+      return buildPromptGrids(detail.shots, detail.worldview)
+    } catch {
+      return reply.code(404).send({ error: 'NOT_FOUND', message: '项目不存在' })
+    }
+  })
+
+  fastify.post<{ Params: { id: string; gridId: string } }>(
+    '/projects/:id/prompt-grids/:gridId/polish',
+    async (request, reply) => {
+      if (!requireRole(request, reply, ['admin', 'director'])) return reply
+      try {
+        const detail = await readProjectDetail(request.params.id)
+        const source = findPromptGridSource(detail.shots, request.params.gridId, detail.worldview)
+        if (!source) return reply.code(404).send({ error: 'NOT_FOUND', message: '多宫格不存在' })
+        const prompt = await polishPromptGrid({ ...source, worldview: detail.worldview })
+        return { prompt }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '润色失败'
+        return reply.code(500).send({ error: 'POLISH_FAILED', message })
+      }
+    }
+  )
+
+  fastify.get<{ Params: { id: string } }>('/projects/:id/backups', async (request, reply) => {
+    if (!requireRole(request, reply, ['admin'])) return reply
+    try {
+      return await listBackups(request.params.id)
+    } catch {
+      return reply.code(404).send({ error: 'NOT_FOUND', message: '项目不存在' })
+    }
+  })
+
+  fastify.post<{ Params: { id: string; backupId: string } }>(
+    '/projects/:id/backups/:backupId/restore',
+    async (request, reply) => {
+      if (!requireRole(request, reply, ['admin'])) return reply
+      try {
+        return await restoreBackup(request.params.id, request.params.backupId)
+      } catch {
+        return reply.code(404).send({ error: 'NOT_FOUND', message: '备份不存在或已损坏' })
+      }
+    }
+  )
+
   fastify.delete<{ Params: { id: string } }>('/projects/:id', async (request, reply) => {
     if (!requireRole(request, reply, ['admin'])) return reply
     try {
@@ -43,7 +94,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
     }
   })
 
-  fastify.patch<{ Params: { id: string }; Body: { script?: string; title?: string } }>(
+  fastify.patch<{ Params: { id: string }; Body: { script?: string; title?: string; worldview?: string } }>(
     '/projects/:id/script',
     async (request, reply) => {
       if (!requireRole(request, reply, ['admin'])) return reply
@@ -51,6 +102,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
         const project = await readProject(request.params.id)
         if (request.body.title !== undefined) project.title = request.body.title.trim() || project.title
         if (request.body.script !== undefined) project.script = request.body.script
+        if (request.body.worldview !== undefined) project.worldview = request.body.worldview
         project.updated_at = new Date().toISOString()
         await writeProject(project)
         return await readProjectDetail(request.params.id)
@@ -61,7 +113,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
   )
 
   // 四阶段流水线接口（返回 review + beats 元数据）
-  fastify.post<{ Params: { id: string }; Body: { script?: string } }>(
+  fastify.post<{ Params: { id: string }; Body: { script?: string; worldview?: string } }>(
     '/projects/:id/analyze-script',
     async (request, reply) => {
       if (!requireRole(request, reply, ['admin'])) return reply
@@ -70,10 +122,13 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       try {
         const project = await readProject(request.params.id)
         project.script = script
+        if (request.body.worldview !== undefined) {
+          project.worldview = request.body.worldview
+        }
         project.updated_at = new Date().toISOString()
         await writeProject(project)
 
-        const { shots, review, beats } = await analyzeScriptPipeline(script)
+        const { shots, review, beats } = await analyzeScriptPipeline(script, project.worldview)
 
         await replaceShots(
           request.params.id,
@@ -107,7 +162,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
   )
 
   // SSE 流式进度端点：POST /projects/:id/analyze-script-stream
-  fastify.post<{ Params: { id: string }; Body: { script?: string } }>(
+  fastify.post<{ Params: { id: string }; Body: { script?: string; worldview?: string } }>(
     '/projects/:id/analyze-script-stream',
     async (request, reply) => {
       if (!requireRole(request, reply, ['admin'])) return reply
@@ -138,10 +193,14 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       try {
         const project = await readProject(request.params.id)
         project.script = script
+        // 如果用户传了世界观，同时保存到项目中
+        if (request.body.worldview !== undefined) {
+          project.worldview = request.body.worldview
+        }
         project.updated_at = new Date().toISOString()
         await writeProject(project)
 
-        const { shots, review, beats } = await analyzeScriptPipeline(script, (phase, detail) => {
+        const { shots, review, beats } = await analyzeScriptPipeline(script, project.worldview, (phase, detail) => {
           if (aborted) throw ABORT_ERROR as unknown as Error
           send('progress', { phase, detail })
         })

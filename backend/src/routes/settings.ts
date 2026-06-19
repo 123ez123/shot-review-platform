@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { requireRole, requireUser } from '../services/authStore.js'
+import { requireRole } from '../services/authStore.js'
 import {
   readAllPrompts,
   writePhase0Prompt,
@@ -12,7 +12,7 @@ import {
 export async function settingsRoutes(fastify: FastifyInstance) {
   // GET：返回所有 5 个提示词
   fastify.get('/settings/script-analyze-prompt', async (request, reply) => {
-    if (!requireUser(request, reply)) return reply
+    if (!requireRole(request, reply, ['admin'])) return reply
     return await readAllPrompts()
   })
 

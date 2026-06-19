@@ -65,6 +65,7 @@ export interface ProjectDetail {
   id: string
   title: string
   script: string
+  worldview: string
   shot_order: string[]
   shots: Shot[]
   created_at: string
@@ -72,6 +73,24 @@ export interface ProjectDetail {
   // 新增：拆分审核结果
   review_result?: ReviewResult
   beats?: Beat[]
+}
+
+export interface PromptGrid {
+  grid_id: string
+  index: number
+  panel_count: 4 | 6 | 9
+  layout: '2x2' | '2x3' | '3x3'
+  shot_codes: string[]
+  scene: string
+  summary: string
+  prompt: string
+}
+
+export interface BackupSummary {
+  id: string
+  created_at: string
+  reason: string
+  shot_count: number
 }
 
 // 动画增强相关类型

@@ -55,7 +55,7 @@ export function ProjectListPage() {
       {deleteMutation.error && <div className="error-banner">{deleteMutation.error.message}</div>}
       <div className="project-grid">
         {projects.data?.map((project) => (
-          <Link key={project.id} className="project-card" to={`/projects/${project.id}/script`}>
+          <Link key={project.id} className="project-card" to={project.shot_count > 0 ? `/projects/${project.id}/workspace` : `/projects/${project.id}/script`}>
             <button className="project-delete-button" title="删除项目" onClick={(event) => removeProject(event, project)}>
               <Trash2 size={16} />
             </button>

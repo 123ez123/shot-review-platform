@@ -60,6 +60,7 @@ export interface Project {
   id: string
   title: string
   script: string
+  worldview: string
   shot_order: string[]
   created_at: string
   updated_at: string
@@ -76,6 +77,24 @@ export interface ProjectSummary {
 
 export interface ProjectDetail extends Project {
   shots: Shot[]
+}
+
+export interface PromptGrid {
+  grid_id: string
+  index: number
+  panel_count: 4 | 6 | 9
+  layout: '2x2' | '2x3' | '3x3'
+  shot_codes: string[]
+  scene: string
+  summary: string
+  prompt: string
+}
+
+export interface BackupSummary {
+  id: string
+  created_at: string
+  reason: string
+  shot_count: number
 }
 
 export interface AnalyzedShot {

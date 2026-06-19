@@ -150,6 +150,14 @@ function normalizeAssetMention(value: unknown): AssetMention | null {
   return { type, name, note: item.note?.trim() || undefined }
 }
 
+function sanitizeFilmPromptText(value: string) {
+  return value
+    .replace(/头顶(冒出|出现|升出|飘出|弹出)?[^，。；\n]*(问号|感叹号|灯泡|气泡|文字泡|省略号|弹幕|黑线|星星|爱心)[^，。；\n]*/g, '用面部表情和身体反应表现情绪')
+    .replace(/（?代替(问号|感叹号|灯泡|文字泡|气泡|弹幕|星星)[^，。；\n）]*）?/g, '以抽象光影脉冲表现情绪')
+    .replace(/(问号|感叹号|灯泡|文字泡|省略号气泡|气泡|弹幕|黑线|漫画速度线|爱心眼|星星符号)/g, '电影化情绪光影')
+    .replace(/(脚底发力|落地|地面脚印)/g, '悬浮姿态变化')
+}
+
 function normalizeShots(value: unknown, script: string): AnalyzedShot[] {
   const maybeArray = Array.isArray(value)
     ? value
@@ -157,7 +165,7 @@ function normalizeShots(value: unknown, script: string): AnalyzedShot[] {
       ? (value as { shots: unknown[] }).shots
       : null
   if (!maybeArray) return fallbackAnalyze(script)
-  return maybeArray.map((item, index) => {
+  const shots = maybeArray.map((item, index) => {
     const raw = item as Partial<AnalyzedShot>
     const scriptText = String(raw.script_text || raw.description || '').trim() || `镜头 ${index + 1}`
     const rawMentions = Array.isArray(raw.asset_mentions) ? raw.asset_mentions : []
@@ -168,14 +176,15 @@ function normalizeShots(value: unknown, script: string): AnalyzedShot[] {
       ? modelMentions
       : extractAssetMentions(`${raw.scene ?? ''}\n${scriptText}\n${raw.description ?? ''}`)
     const scene = String(raw.scene || firstMentionName(mentions, 'scene') || '').trim()
-    const description =
+    const description = sanitizeFilmPromptText(
       String(raw.description || '').trim() || fallbackDescription(scriptText, scene, mentions)
+    )
     const shot: AnalyzedShot = {
       shot_code: raw.shot_code || String((index + 1) * 10).padStart(4, '0'),
       scene,
       script_text: scriptText,
       description,
-      prompt: raw.prompt || '',
+      prompt: raw.prompt ? sanitizeFilmPromptText(raw.prompt) : '',
       shot_type: raw.shot_type || '',
       camera_angle: raw.camera_angle || '',
       emotion_tag: raw.emotion_tag || '',
@@ -198,6 +207,80 @@ function normalizeShots(value: unknown, script: string): AnalyzedShot[] {
     shot.prompt = shot.prompt || buildPrompt(shot)
     return shot
   })
+  return ensureCameraVariation(shots)
+}
+
+function nextCameraAngle(index: number) {
+  return ['俯角', '仰角', '过肩', '低角度'][index % 4]
+}
+
+function rewriteCameraText(text: string | undefined, nextAngle: string) {
+  if (!text) return text
+  return text
+    .replace(/(平视|仰角|俯角|过肩|POV|低角度|鸟瞰顶视|虫视底角|透视扭曲)(机位|角度)?/, `${nextAngle}$2`)
+}
+
+function ensureCameraVariation(shots: AnalyzedShot[]) {
+  const result = [...shots]
+  for (let i = 2; i < result.length; i++) {
+    const a = result[i - 2]
+    const b = result[i - 1]
+    const c = result[i]
+    if (a.beat_id !== b.beat_id || b.beat_id !== c.beat_id) continue
+    if (!a.camera_angle || !b.camera_angle || !c.camera_angle) continue
+    if (a.camera_angle === b.camera_angle && b.camera_angle === c.camera_angle) {
+      const nextAngle = nextCameraAngle(i)
+      b.camera_angle = nextAngle
+      b.description = rewriteCameraText(b.description, nextAngle) || b.description
+      b.prompt = rewriteCameraText(b.prompt, nextAngle) || b.prompt
+    }
+  }
+  return result
+}
+
+function issueShotCodes(review: ReviewResult, shots: AnalyzedShot[]) {
+  const known = new Set(shots.map((shot) => String(shot.shot_code ?? '').trim()).filter(Boolean))
+  const codes = new Set<string>()
+  for (const issue of review.issues ?? []) {
+    const code = String(issue.shot_code ?? '').trim()
+    if (known.has(code)) codes.add(code)
+  }
+  return [...codes]
+}
+
+function mergeRepairedShots(current: AnalyzedShot[], repaired: AnalyzedShot[], allowedCodes: string[]) {
+  const allowed = new Set(allowedCodes)
+  const repairedByCode = new Map<string, AnalyzedShot>()
+  for (const shot of repaired) {
+    const code = String(shot.shot_code ?? '').trim()
+    if (allowed.has(code)) repairedByCode.set(code, shot)
+  }
+
+  // 只替换审核点名的问题镜头，其他镜头保持原样，避免好镜头被重新生成带偏。
+  return current.map((shot) => {
+    const code = String(shot.shot_code ?? '').trim()
+    return repairedByCode.get(code) ?? shot
+  })
+}
+
+function buildTargetedRepairPrompt(params: {
+  phaseBPrompt: string
+  issuesText: string
+  targetCodes: string[]
+}) {
+  return [
+    params.phaseBPrompt,
+    '',
+    '【局部修复模式：最高优先级】',
+    '上一轮自动审核没有通过，但这次禁止重新生成整套分镜。',
+    `你只能修改这些有问题的镜头：${params.targetCodes.join('、')}。`,
+    '没有列出的镜头必须保持不变，因此不要在输出里返回它们。',
+    '输出 JSON 格式仍然是 {"shots":[...]}，但 shots 数组只允许包含上述镜头号。',
+    '每个返回镜头必须保留原 shot_code、beat_id、scene、script_text 的对应关系，只修正审核指出的问题字段。',
+    '',
+    '【上一轮审核问题（必须逐条修正）】',
+    params.issuesText,
+  ].join('\n')
 }
 
 // ============================================================
@@ -228,6 +311,7 @@ async function callLLM(systemPrompt: string, userContent: string, responseFormat
 
 export async function analyzeScriptPipeline(
   script: string,
+  worldview?: string,
   onProgress?: PipelineCallback
 ): Promise<{
   shots: AnalyzedShot[]
@@ -244,6 +328,11 @@ export async function analyzeScriptPipeline(
     }
   }
 
+  // 世界观上下文（注入到各阶段 user content）
+  const worldContext = worldview?.trim()
+    ? `\n【世界观设定（必须严格遵守）】\n${worldview.trim()}\n`
+    : ''
+
   try {
     // ---- Phase 0: 情感线提取 ----
     onProgress?.('phase_0', '正在提取情感线...')
@@ -255,7 +344,7 @@ export async function analyzeScriptPipeline(
     onProgress?.('phase_a', '正在构建故事节拍...')
     const beatRaw = await callLLM(
       await readPhaseAPrompt(),
-      `【剧本】\n${script}\n\n【情感分析表】\n${emotionText}`
+      `【剧本】\n${script}\n\n【情感分析表】\n${emotionText}${worldContext}`
     )
     const beatAnalysis = parseJsonFromModel(beatRaw) as BeatAnalysis
     const beatText = JSON.stringify(beatAnalysis, null, 2)
@@ -264,7 +353,7 @@ export async function analyzeScriptPipeline(
     onProgress?.('phase_b', '正在生成动画分镜...')
     let shotsRaw = await callLLM(
       await readPhaseBPrompt(),
-      `【剧本】\n${script}\n\n【故事节拍表】\n${beatText}`
+      `${worldContext}【剧本】\n${script}\n\n【故事节拍表】\n${beatText}`
     )
     let shots = normalizeShots(parseJsonFromModel(shotsRaw), script)
 
@@ -284,16 +373,32 @@ export async function analyzeScriptPipeline(
 
         if (reviewResult.status === 'pass') break
 
-        // 重试：将 issues 拼入 Phase B prompt 重新生成
+        // 重试：只修审核点名的问题镜头，不再重生成整套分镜。
         if (round < 3) {
+          const targetCodes = issueShotCodes(reviewResult, shots)
+          if (!targetCodes.length) {
+            onProgress?.('review', '审核未通过，但没有定位到具体镜头号，保留当前结果等待人工修改。')
+            break
+          }
+
           const issuesText = JSON.stringify(reviewResult.issues, null, 2)
-          onProgress?.('phase_b', `审核未通过，正在根据反馈重新生成（第 ${round} 轮）...`)
+          onProgress?.('phase_b', `审核未通过，正在局部修复 ${targetCodes.length} 个问题镜头（第 ${round} 轮）...`)
           shotsRaw = await callLLM(
-            (await readPhaseBPrompt()) +
-              `\n\n【上一轮的审核问题（必须纠正）】\n${issuesText}`,
-            `【剧本】\n${script}\n\n【故事节拍表】\n${beatText}`
+            buildTargetedRepairPrompt({
+              phaseBPrompt: await readPhaseBPrompt(),
+              issuesText,
+              targetCodes,
+            }),
+            [
+              worldContext,
+              `【剧本】\n${script}`,
+              `【故事节拍表】\n${beatText}`,
+              `【当前完整分镜列表（只能参考，不能整套重写）】\n${JSON.stringify({ shots }, null, 2)}`,
+              `【本轮只允许返回这些镜头号】\n${targetCodes.join('、')}`,
+            ].join('\n\n')
           )
-          shots = normalizeShots(parseJsonFromModel(shotsRaw), script)
+          const repairedShots = normalizeShots(parseJsonFromModel(shotsRaw), script)
+          shots = ensureCameraVariation(mergeRepairedShots(shots, repairedShots, targetCodes))
         }
       } catch (reviewErr) {
         // review JSON 解析失败不降级，保留 Phase B 的结果

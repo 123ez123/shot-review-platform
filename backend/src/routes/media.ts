@@ -3,6 +3,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import type { FastifyInstance } from 'fastify'
 import { resolveVersionPath } from '../services/fileStore.js'
+import { getUserByToken } from '../services/authStore.js'
 
 function mimeFromExt(filename: string) {
   const ext = path.extname(filename).toLowerCase()
@@ -14,9 +15,14 @@ function mimeFromExt(filename: string) {
 }
 
 export async function mediaRoutes(fastify: FastifyInstance) {
-  fastify.get<{ Params: { id: string; shotId: string; filename: string } }>(
+  fastify.get<{ Params: { id: string; shotId: string; filename: string }; Querystring: { token?: string } }>(
     '/media/projects/:id/shots/:shotId/:filename',
     async (request, reply) => {
+      const header = request.headers.authorization
+      const bearer = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : undefined
+      if (!getUserByToken(bearer || request.query.token)) {
+        return reply.code(401).send({ error: 'UNAUTHORIZED', message: '请先登录' })
+      }
       try {
         const filePath = resolveVersionPath(request.params.id, request.params.shotId, request.params.filename)
         await fs.access(filePath)

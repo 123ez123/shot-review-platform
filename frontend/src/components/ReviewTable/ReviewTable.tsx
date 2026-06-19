@@ -1,4 +1,4 @@
-import { ChangeEvent, DragEvent, Fragment, MouseEvent as ReactMouseEvent, useEffect, useMemo, useState } from 'react'
+import { ChangeEvent, DragEvent, Fragment, MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Eye, Plus, Trash2, Upload, X } from 'lucide-react'
 import type { ProjectDetail, ReviewStatus, Shot } from '../../types'
 import { mediaUrl } from '../../api'
@@ -6,10 +6,11 @@ import { mediaUrl } from '../../api'
 interface ReviewTableProps {
   project: ProjectDetail
   canReview: boolean
+  canEditPrompt: boolean
   canUpload: boolean
   onCreateShot: (afterShot?: Shot) => void
   onDeleteShot: (shot: Shot) => void
-  onUpdateShot: (shot: Shot, patch: Partial<Shot>) => void
+  onUpdateShot: (shot: Shot, patch: Partial<Shot>) => Promise<unknown> | void
   onUpload: (shot: Shot, file: File) => void
   onDeleteVersion: (shot: Shot, version: number) => void
   onApprove: (shot: Shot, version: number) => void
@@ -29,8 +30,7 @@ const columns = [
   { key: 'shot', label: '镜头', width: 90, minWidth: 72 },
   { key: 'scene', label: '场景', width: 150, minWidth: 100 },
   { key: 'script', label: '剧本', width: 280, minWidth: 160 },
-  { key: 'description', label: '画面描述', width: 340, minWidth: 200 },
-  { key: 'prompt', label: '生成提示词', width: 300, minWidth: 180 },
+  { key: 'prompt', label: '生成提示词', width: 420, minWidth: 260 },
   { key: 'versions', label: '候选分镜', width: 600, minWidth: 280 },
   { key: 'note', label: '导演意见', width: 240, minWidth: 150 },
   { key: 'approved', label: '确认分镜', width: 380, minWidth: 220 },
@@ -172,19 +172,11 @@ export function ReviewTable(props: ReviewTableProps) {
                     />
                   </td>
                   <td>
-                    <EditableArea
-                      value={shot.description}
-                      disabled={!props.canReview}
-                      placeholder="画面描述"
-                      onCommit={(value) => props.onUpdateShot(shot, { description: value })}
-                    />
-                  </td>
-                  <td>
-                    <EditableArea
+                    <AutoSaveArea
                       value={shot.prompt}
-                      disabled={!props.canReview}
+                      disabled={!props.canEditPrompt}
                       placeholder="AI 生成提示词"
-                      onCommit={(value) => props.onUpdateShot(shot, { prompt: value })}
+                      onSave={(value) => props.onUpdateShot(shot, { prompt: value })}
                     />
                   </td>
                   <td>
@@ -390,5 +382,56 @@ function EditableArea({ value, disabled, placeholder, onCommit }: {
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => draft !== value && onCommit(draft)}
     />
+  )
+}
+
+function AutoSaveArea({ value, disabled, placeholder, onSave }: {
+  value: string
+  disabled: boolean
+  placeholder?: string
+  onSave: (value: string) => Promise<unknown> | void
+}) {
+  const [draft, setDraft] = useState(value)
+  const [status, setStatus] = useState<'idle' | 'editing' | 'saving' | 'saved' | 'error'>('idle')
+  const latestValue = useRef(value)
+  useEffect(() => {
+    latestValue.current = value
+    setDraft(value)
+    setStatus('idle')
+  }, [value])
+
+  const save = async (next: string) => {
+    if (disabled || next === latestValue.current) return
+    setStatus('saving')
+    try {
+      await onSave(next)
+      latestValue.current = next
+      setStatus('saved')
+    } catch {
+      setStatus('error')
+    }
+  }
+
+  useEffect(() => {
+    if (disabled || draft === latestValue.current) return
+    setStatus('editing')
+    const timer = window.setTimeout(() => { void save(draft) }, 800)
+    return () => window.clearTimeout(timer)
+  }, [draft, disabled])
+
+  const label = status === 'editing' ? '编辑中' : status === 'saving' ? '保存中' : status === 'saved' ? '已保存' : status === 'error' ? '保存失败' : ''
+
+  return (
+    <div className="autosave-cell">
+      <textarea
+        className="cell-textarea"
+        disabled={disabled}
+        value={draft}
+        placeholder={placeholder}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => { void save(draft) }}
+      />
+      {label && <span className={`autosave-status ${status}`}>{label}</span>}
+    </div>
   )
 }

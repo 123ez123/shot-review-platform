@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, Settings, TableProperties, X } from 'lucide-react'
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { getScriptAnalyzePrompt, me, saveScriptAnalyzePrompt } from '../../api'
+import { getScriptAnalyzePrompt, me, resetScriptAnalyzePrompts, saveScriptAnalyzePrompt } from '../../api'
 import type { AllPrompts } from '../../api'
 import { type PromptTab, PROMPT_TABS } from '../../constants'
 
@@ -17,6 +17,7 @@ export function AppLayout() {
   const [promptOpen, setPromptOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<PromptTab['key']>('phaseB_prompt')
   const [drafts, setDrafts] = useState<Partial<AllPrompts>>({})
+  const [promptSavedText, setPromptSavedText] = useState('')
 
   const promptsQuery = useQuery({
     queryKey: ['script-analyze-prompt'],
@@ -35,7 +36,16 @@ export function AppLayout() {
     mutationFn: () => saveScriptAnalyzePrompt(drafts),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['script-analyze-prompt'] })
+      setPromptSavedText('已保存')
       setPromptOpen(false)
+    },
+  })
+  const resetPromptMutation = useMutation({
+    mutationFn: resetScriptAnalyzePrompts,
+    onSuccess: (data) => {
+      setDrafts({ ...data })
+      queryClient.invalidateQueries({ queryKey: ['script-analyze-prompt'] })
+      setPromptSavedText('已恢复系统默认')
     },
   })
 
@@ -60,9 +70,11 @@ export function AppLayout() {
         <div className="topbar-right">
           <span className="route-chip">{location.pathname === '/' ? '项目' : '工作区'}</span>
           <span>{userQuery.data?.name ?? '加载中'} · {roleLabel(userQuery.data?.role)}</span>
-          <button className="icon-button" onClick={() => setPromptOpen(true)} title="提示词设置">
-            <Settings size={18} />
-          </button>
+          {userQuery.data?.role === 'admin' && (
+            <button className="icon-button" onClick={() => setPromptOpen(true)} title="提示词设置">
+              <Settings size={18} />
+            </button>
+          )}
           <button className="icon-button" onClick={logout} title="退出登录">
             <LogOut size={18} />
           </button>
@@ -104,7 +116,10 @@ export function AppLayout() {
                     <textarea
                       className="settings-textarea"
                       value={drafts[tab.key] ?? ''}
-                      onChange={(e) => setDrafts((d) => ({ ...d, [tab.key]: e.target.value }))}
+                      onChange={(e) => {
+                        setPromptSavedText('有未保存修改')
+                        setDrafts((d) => ({ ...d, [tab.key]: e.target.value }))
+                      }}
                     />
                   </div>
                 ) : null,
@@ -115,11 +130,15 @@ export function AppLayout() {
               <button
                 className="secondary-button"
                 onClick={() => {
-                  if (promptsQuery.data) setDrafts({ ...promptsQuery.data })
+                  if (window.confirm('恢复系统默认提示词？当前自定义提示词会被覆盖。')) {
+                    resetPromptMutation.mutate()
+                  }
                 }}
+                disabled={resetPromptMutation.isPending}
               >
-                恢复默认
+                {resetPromptMutation.isPending ? '恢复中' : '恢复系统默认'}
               </button>
+              {promptSavedText && <span className="save-hint">{promptSavedText}</span>}
               <button
                 className="primary-button"
                 onClick={() => savePromptMutation.mutate()}

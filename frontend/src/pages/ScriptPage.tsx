@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ClipboardList, Film, Zap, ScanEye, SearchCheck, CheckCircle2, Loader2 } from 'lucide-react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ClipboardList, Film, Zap, ScanEye, SearchCheck, CheckCircle2, Loader2, Globe, ChevronDown, ChevronRight } from 'lucide-react'
+import { Link, useParams } from 'react-router-dom'
 import { analyzeScriptStream, getProject, saveScript } from '../api'
 import type { ProjectDetail } from '../types'
 
@@ -23,11 +23,12 @@ const PHASE_LABELS: Record<string, string> = {
 
 export function ScriptPage() {
   const { projectId = '' } = useParams()
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const project = useQuery({ queryKey: ['project', projectId], queryFn: () => getProject(projectId), enabled: Boolean(projectId) })
 
   const [script, setScript] = useState('')
+  const [worldview, setWorldview] = useState('')
+  const [worldviewOpen, setWorldviewOpen] = useState(false)
 
   // 拆分状态
   const [running, setRunning] = useState(false)
@@ -35,13 +36,18 @@ export function ScriptPage() {
   const [activePhase, setActivePhase] = useState<string | null>(null)
   const [phaseDetail, setPhaseDetail] = useState('')
   const [completedPhases, setCompletedPhases] = useState<Set<string>>(new Set())
+  const [progressLogs, setProgressLogs] = useState<string[]>([])
+  const [analyzeDone, setAnalyzeDone] = useState(false)
 
   useEffect(() => {
-    if (project.data) setScript(project.data.script)
+    if (project.data) {
+      setScript(project.data.script)
+      setWorldview(project.data.worldview || '')
+    }
   }, [project.data])
 
   const saveMutation = useMutation({
-    mutationFn: () => saveScript(projectId, script),
+    mutationFn: () => saveScript(projectId, script, worldview),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['project', projectId] }),
   })
 
@@ -53,11 +59,16 @@ export function ScriptPage() {
     setActivePhase('phase_0')
     setPhaseDetail('')
     setCompletedPhases(new Set())
+    setProgressLogs(['开始拆分剧本，系统会按阶段逐步处理。'])
+    setAnalyzeDone(false)
 
     analyzeScriptStream(
       projectId,
       script,
+      worldview,
       (phase, detail) => {
+        const label = PHASE_LABELS[phase] || phase
+        setProgressLogs((logs) => [...logs.slice(-7), `${label}${detail ? ` ${detail}` : ''}`])
         setActivePhase((prev) => {
           if (prev && prev !== phase) {
             setCompletedPhases((c) => {
@@ -86,11 +97,14 @@ export function ScriptPage() {
         setCompletedPhases((c) => new Set([...c, activePhase!]))
         setActivePhase(null)
         setRunning(false)
+        setAnalyzeDone(true)
+        setProgressLogs((logs) => [...logs.slice(-7), `拆分完成：生成 ${detail.shots.length} 个镜头，可以去审核表格或提示词面板查看。`])
         queryClient.invalidateQueries({ queryKey: ['project', projectId] })
-        navigate(`/projects/${projectId}/workspace`)
       })
       .catch((err: Error) => {
-        setError(err.message)
+        const message = err.message || '拆分失败，请检查模型配置或稍后重试'
+        setError(message)
+        setProgressLogs((logs) => [...logs.slice(-7), `拆分失败：${message}`])
         setRunning(false)
         setActivePhase(null)
       })
@@ -140,10 +154,45 @@ export function ScriptPage() {
             })}
           </div>
           {progressText && <div className="filmstrip-status">{progressText}</div>}
+          <div className="progress-log">
+            {progressLogs.map((log, index) => (
+              <div key={`${log}-${index}`}>{log}</div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {analyzeDone && (
+        <div className="success-banner">
+          <span>拆分完成，已保存到项目。</span>
+          <Link className="secondary-button" to={`/projects/${projectId}/workspace`}>查看审核表格</Link>
+          <Link className="secondary-button" to={`/projects/${projectId}/workspace?tab=prompt`}>查看提示词面板</Link>
         </div>
       )}
 
       {error && <div className="error-banner">{error}</div>}
+
+      {/* ---- 世界观设定 ---- */}
+      <details className="worldview-section" open={worldviewOpen} onToggle={(e) => setWorldviewOpen((e.target as HTMLDetailsElement).open)}>
+        <summary className="worldview-summary">
+          <Globe size={16} />
+          <span>世界观设定（选填）</span>
+          <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>
+            — 描述此剧本所属世界观的视觉规则，AI 生成分镜时会严格遵守
+          </span>
+          <span style={{ marginLeft: 'auto' }}>
+            {worldviewOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </span>
+        </summary>
+        <textarea
+          className="worldview-input"
+          value={worldview}
+          onChange={(e) => setWorldview(e.target.value)}
+          placeholder={`例如：\n- 精灵腿部微微弯曲，悬浮在空中行走，脚底带有微光粒子\n- 建筑为哥特式浮空城堡，尖顶直插云霄\n- 光线永远处于黄昏的金色暖调\n- 法杖由水晶和藤蔓缠绕构成，释放魔法时有符文光效\n- 角色的衣物会随风轻微飘动，即使室内也有微风吹拂感`}
+          disabled={running}
+          rows={5}
+        />
+      </details>
 
       <textarea
         className="script-input"

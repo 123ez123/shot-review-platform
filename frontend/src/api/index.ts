@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { ProjectDetail, ProjectSummary, ReviewStatus, Shot, User } from '../types'
+import type { BackupSummary, ProjectDetail, ProjectSummary, PromptGrid, ReviewStatus, Shot, User } from '../types'
 
 // ----- 提示词整体返回类型 -----
 export interface AllPrompts {
@@ -39,8 +39,28 @@ export async function getProject(projectId: string) {
   return res.data
 }
 
-export async function saveScript(projectId: string, script: string) {
-  const res = await api.patch<ProjectDetail>(`/projects/${projectId}/script`, { script })
+export async function getPromptGrids(projectId: string) {
+  const res = await api.get<PromptGrid[]>(`/projects/${projectId}/prompt-grids`)
+  return res.data
+}
+
+export async function polishPromptGrid(projectId: string, gridId: string) {
+  const res = await api.post<{ prompt: string }>(`/projects/${projectId}/prompt-grids/${encodeURIComponent(gridId)}/polish`)
+  return res.data
+}
+
+export async function listBackups(projectId: string) {
+  const res = await api.get<BackupSummary[]>(`/projects/${projectId}/backups`)
+  return res.data
+}
+
+export async function restoreBackup(projectId: string, backupId: string) {
+  const res = await api.post<ProjectDetail>(`/projects/${projectId}/backups/${encodeURIComponent(backupId)}/restore`)
+  return res.data
+}
+
+export async function saveScript(projectId: string, script: string, worldview?: string) {
+  const res = await api.patch<ProjectDetail>(`/projects/${projectId}/script`, { script, worldview })
   return res.data
 }
 
@@ -53,6 +73,7 @@ export async function analyzeScript(projectId: string, script: string) {
 export function analyzeScriptStream(
   projectId: string,
   script: string,
+  worldview: string,
   onProgress: (phase: string, detail?: string) => void,
 ): Promise<ProjectDetail> {
   return new Promise((resolve, reject) => {
@@ -64,7 +85,7 @@ export function analyzeScriptStream(
         'Content-Type': 'application/json',
         'Authorization': token ? `Bearer ${token}` : '',
       },
-      body: JSON.stringify({ script }),
+      body: JSON.stringify({ script, worldview }),
     }).then(async (response) => {
       if (!response.ok) {
         const err = await response.json().catch(() => ({ message: '请求失败' }))
@@ -119,6 +140,17 @@ export async function saveScriptAnalyzePrompt(prompts: Partial<AllPrompts>) {
   return res.data
 }
 
+export async function resetScriptAnalyzePrompts() {
+  const empty: AllPrompts = {
+    script_analyze_system_prompt: '',
+    phase0_prompt: '',
+    phaseA_prompt: '',
+    phaseB_prompt: '',
+    review_prompt: '',
+  }
+  return saveScriptAnalyzePrompt(empty)
+}
+
 export async function createShot(projectId: string, input: Partial<Shot> & { after_shot_id?: string | null }) {
   const res = await api.post<Shot>(`/projects/${projectId}/shots`, input)
   return res.data
@@ -161,5 +193,7 @@ export async function unapproveShotVersion(projectId: string, shotId: string, ve
 }
 
 export function mediaUrl(projectId: string, shotId: string, filename: string) {
-  return `/media/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/${encodeURIComponent(filename)}`
+  const token = localStorage.getItem('shot_review_token')
+  const suffix = token ? `?token=${encodeURIComponent(token)}` : ''
+  return `/media/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/${encodeURIComponent(filename)}${suffix}`
 }
