@@ -13,16 +13,29 @@ function safeName(value: string, fallback = 'file') {
   return cleaned.slice(0, 80) || fallback
 }
 
+function safeId(value: string, label: string) {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error(`INVALID_${label}`)
+  return value
+}
+
 function projectDir(projectId: string) {
-  return path.join(config.projectsDir, projectId)
+  return path.join(config.projectsDir, safeId(projectId, 'PROJECT_ID'))
 }
 
 function shotsDir(projectId: string) {
   return path.join(projectDir(projectId), 'shots')
 }
 
+function projectTrashDir() {
+  return path.join(config.projectsDir, '.trash')
+}
+
 function shotDir(projectId: string, shotId: string) {
-  return path.join(shotsDir(projectId), shotId)
+  return path.join(shotsDir(projectId), safeId(shotId, 'SHOT_ID'))
+}
+
+function archivedShotsDir(projectId: string) {
+  return path.join(projectDir(projectId), 'archived_shots')
 }
 
 function shotFile(projectId: string, shotId: string) {
@@ -54,6 +67,30 @@ async function safeReadJson<T>(filePath: string): Promise<T | null> {
   } catch {
     return null
   }
+}
+
+async function pathExists(targetPath: string) {
+  try {
+    await fs.access(targetPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function moveDirIfExists(from: string, to: string) {
+  if (!(await pathExists(from))) return
+  await fs.mkdir(path.dirname(to), { recursive: true })
+  try {
+    await fs.rename(from, to)
+  } catch {
+    await fs.cp(from, to, { recursive: true, force: true })
+    await fs.rm(from, { recursive: true, force: true })
+  }
+}
+
+function archiveBatchName(prefix: string) {
+  return `${prefix}_${nowIso().replace(/[:.]/g, '-')}_${nanoid(6)}`
 }
 
 async function cleanupBackups(projectId: string) {
@@ -92,6 +129,7 @@ export function versionMediaUrl(projectId: string, shotId: string, filename: str
 
 export async function ensureDataDirs() {
   await fs.mkdir(config.projectsDir, { recursive: true })
+  await fs.mkdir(projectTrashDir(), { recursive: true })
   await fs.mkdir(config.assetsDir, { recursive: true })
 }
 
@@ -101,6 +139,7 @@ export async function listProjects(): Promise<ProjectSummary[]> {
   const summaries: ProjectSummary[] = []
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
+    if (entry.name.startsWith('.')) continue
     try {
       const project = await readProject(entry.name)
       const shots = await readShots(entry.name)
@@ -123,6 +162,27 @@ export async function listProjects(): Promise<ProjectSummary[]> {
   return summaries.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 }
 
+export async function listDeletedProjects() {
+  await ensureDataDirs()
+  const entries = await fs.readdir(projectTrashDir(), { withFileTypes: true })
+  const summaries: Array<ProjectSummary & { trash_id: string; deleted_at: string }> = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const project = await safeReadJson<Project>(path.join(projectTrashDir(), entry.name, 'project.json'))
+    if (!project) continue
+    summaries.push({
+      trash_id: entry.name,
+      id: project.id,
+      title: project.title,
+      shot_count: project.shot_order?.length ?? 0,
+      created_at: project.created_at,
+      updated_at: project.updated_at,
+      deleted_at: entry.name.match(/deleted_(.+?)_[A-Za-z0-9_-]+$/)?.[1]?.replace(/-/g, ':') ?? '',
+    })
+  }
+  return summaries.sort((a, b) => b.trash_id.localeCompare(a.trash_id))
+}
+
 export async function createProject(title: string): Promise<Project> {
   await ensureDataDirs()
   const timestamp = nowIso()
@@ -143,7 +203,19 @@ export async function createProject(title: string): Promise<Project> {
 
 export async function deleteProject(projectId: string) {
   await readProject(projectId)
-  await fs.rm(projectDir(projectId), { recursive: true, force: true })
+  const trashId = `${projectId}_${archiveBatchName('deleted')}`
+  await moveDirIfExists(projectDir(projectId), path.join(projectTrashDir(), trashId))
+}
+
+export async function restoreDeletedProject(trashId: string): Promise<ProjectDetail> {
+  await ensureDataDirs()
+  const safeTrashId = path.basename(trashId)
+  const trashPath = path.join(projectTrashDir(), safeTrashId)
+  const project = await safeReadJson<Project>(path.join(trashPath, 'project.json'))
+  if (!project) throw new Error('TRASH_PROJECT_NOT_FOUND')
+  if (await pathExists(projectDir(project.id))) throw new Error('PROJECT_ALREADY_EXISTS')
+  await moveDirIfExists(trashPath, projectDir(project.id))
+  return readProjectDetail(project.id)
 }
 
 export async function readProject(projectId: string): Promise<Project> {
@@ -154,6 +226,7 @@ export async function readProject(projectId: string): Promise<Project> {
     script: project.script ?? '',
     worldview: project.worldview ?? '',
     shot_order: project.shot_order ?? [],
+    prompt_grid_prompts: project.prompt_grid_prompts ?? {},
   }
 }
 
@@ -241,9 +314,14 @@ export async function replaceShots(projectId: string, inputs: Array<Partial<Shot
   project.shot_order = shotIds
   project.updated_at = timestamp
   await writeProject(project)
-  for (const oldShotId of oldShotIds) {
-    if (!shotIds.includes(oldShotId)) {
-      await fs.rm(shotDir(projectId, oldShotId), { recursive: true, force: true })
+
+  if (oldShotIds.length) {
+    const archiveDir = path.join(archivedShotsDir(projectId), archiveBatchName('replace'))
+    // 重新拆分剧本会生成全新的镜头 ID。旧镜头目录可能包含制作人员上传的图片，所以只归档，不物理删除。
+    for (const oldShotId of oldShotIds) {
+      if (!shotIds.includes(oldShotId)) {
+        await moveDirIfExists(shotDir(projectId, oldShotId), path.join(archiveDir, oldShotId))
+      }
     }
   }
 }
@@ -297,7 +375,10 @@ export async function deleteShot(projectId: string, shotId: string) {
   project.shot_order = project.shot_order.filter((id) => id !== shotId)
   project.updated_at = nowIso()
   await writeProject(project)
-  await fs.rm(shotDir(projectId, shotId), { recursive: true, force: true })
+  await moveDirIfExists(
+    shotDir(projectId, shotId),
+    path.join(archivedShotsDir(projectId), archiveBatchName('deleted_shot'), shotId)
+  )
 }
 
 export async function reorderShots(projectId: string, shotOrder: string[]) {
@@ -316,6 +397,7 @@ export async function saveShotVersion(projectId: string, shotId: string, input: 
   buffer: Buffer
   originalName: string
   uploadedBy: string
+  uploadedById?: string
   note?: string
 }): Promise<Shot> {
   const shot = await readShot(projectId, shotId)
@@ -331,6 +413,7 @@ export async function saveShotVersion(projectId: string, shotId: string, input: 
     filename,
     original_name: input.originalName,
     uploaded_by: input.uploadedBy,
+    uploaded_by_id: input.uploadedById,
     uploaded_at: nowIso(),
     note: input.note,
   }

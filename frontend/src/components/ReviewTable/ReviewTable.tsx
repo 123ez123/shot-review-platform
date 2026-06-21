@@ -8,6 +8,7 @@ interface ReviewTableProps {
   canReview: boolean
   canEditPrompt: boolean
   canUpload: boolean
+  canDeleteVersion: (version: Shot['versions'][number]) => boolean
   onCreateShot: (afterShot?: Shot) => void
   onDeleteShot: (shot: Shot) => void
   onUpdateShot: (shot: Shot, patch: Partial<Shot>) => Promise<unknown> | void
@@ -40,6 +41,7 @@ const columns = [
 
 type ColumnKey = typeof columns[number]['key']
 type ColumnWidths = Record<ColumnKey, number>
+type ReviewFilter = 'all' | ReviewStatus | 'not_uploaded' | 'tier_s' | 'tier_a' | 'tier_b' | 'tier_c'
 
 const defaultColumnWidths = columns.reduce((acc, column) => {
   acc[column.key] = column.width
@@ -50,13 +52,29 @@ function statusLabel(status: ReviewStatus) {
   return statusOptions.find((item) => item.value === status)?.label ?? status
 }
 
+function formatPromptForReading(value: string) {
+  return value.replace(/\s*【/g, '\n【').trim()
+}
+
+function textareaRows(value: string, minRows = 2, maxRows = 5) {
+  const lineCount = (value || '').split('\n').length
+  return Math.min(maxRows, Math.max(minRows, lineCount))
+}
+
 export function ReviewTable(props: ReviewTableProps) {
   const [dragShotId, setDragShotId] = useState<string>()
   const [columnWidths, setColumnWidths] = useState<ColumnWidths>(defaultColumnWidths)
+  const [filter, setFilter] = useState<ReviewFilter>('all')
   const approvedCount = useMemo(
     () => props.project.shots.filter((shot) => shot.review_status === 'approved').length,
     [props.project.shots],
   )
+  const filteredShots = useMemo(() => {
+    if (filter === 'all') return props.project.shots
+    if (filter === 'not_uploaded') return props.project.shots.filter((shot) => shot.versions.length === 0)
+    if (filter.startsWith('tier_')) return props.project.shots.filter((shot) => shot.tier?.toLowerCase() === filter.slice(-1))
+    return props.project.shots.filter((shot) => shot.review_status === filter)
+  }, [filter, props.project.shots])
   const tableWidth = useMemo(
     () => columns.reduce((sum, column) => sum + columnWidths[column.key], 0),
     [columnWidths],
@@ -103,7 +121,7 @@ export function ReviewTable(props: ReviewTableProps) {
       <div className="table-toolbar">
         <div>
           <h2>审核表格</h2>
-          <p>{props.project.shots.length} 个镜头，{approvedCount} 个已通过</p>
+          <p>{props.project.shots.length} 镜头 · 已通过 {approvedCount} · 显示 {filteredShots.length}</p>
         </div>
         {props.canReview && (
           <button className="primary-button" onClick={() => props.onCreateShot()}>
@@ -111,6 +129,20 @@ export function ReviewTable(props: ReviewTableProps) {
             新增镜头
           </button>
         )}
+      </div>
+      <div className="review-filters" aria-label="审核筛选">
+        <button className={filter === 'all' ? 'filter-chip active' : 'filter-chip'} onClick={() => setFilter('all')}>全部</button>
+        {statusOptions.map((item) => (
+          <button key={item.value} className={filter === item.value ? 'filter-chip active' : 'filter-chip'} onClick={() => setFilter(item.value)}>
+            {item.label}
+          </button>
+        ))}
+        <button className={filter === 'not_uploaded' ? 'filter-chip active' : 'filter-chip'} onClick={() => setFilter('not_uploaded')}>未上传图</button>
+        {(['S', 'A', 'B', 'C'] as const).map((tier) => (
+          <button key={tier} className={filter === `tier_${tier.toLowerCase()}` ? 'filter-chip active' : 'filter-chip'} onClick={() => setFilter(`tier_${tier.toLowerCase()}` as ReviewFilter)}>
+            {tier} 级
+          </button>
+        ))}
       </div>
       <div className="review-table-wrap">
         <table className="review-table" style={{ width: tableWidth, minWidth: tableWidth }}>
@@ -136,7 +168,7 @@ export function ReviewTable(props: ReviewTableProps) {
             </tr>
           </thead>
           <tbody>
-            {props.project.shots.map((shot) => {
+            {filteredShots.map((shot) => {
               const approvedVersions = (shot.approved_versions?.length ? shot.approved_versions : shot.approved_version ? [shot.approved_version] : [])
               const approved = shot.versions.filter((version) => approvedVersions.includes(version.version))
               return (
@@ -197,7 +229,7 @@ export function ReviewTable(props: ReviewTableProps) {
                                 <button title="预览" onClick={(event) => { event.stopPropagation(); props.onPreview(src, `${shot.shot_code} v${version.version}`) }}>
                                   <Eye size={15} />
                                 </button>
-                                {(props.canUpload || props.canReview) && (
+                                {props.canDeleteVersion(version) && (
                                   <button title="删除候选图" onClick={(event) => { event.stopPropagation(); props.onDeleteVersion(shot, version.version) }}>
                                     <X size={15} />
                                   </button>
@@ -214,7 +246,7 @@ export function ReviewTable(props: ReviewTableProps) {
                         })}
                         {props.canUpload && (
                           <label className="upload-button" title="上传候选图" onClick={(event) => event.stopPropagation()}>
-                            <Upload size={22} />
+                            <Upload size={18} />
                             <span>上传</span>
                             <input type="file" accept="image/*" onChange={(event) => uploadFromInput(shot, event)} />
                           </label>
@@ -299,6 +331,13 @@ export function ReviewTable(props: ReviewTableProps) {
                 </Fragment>
               )
             })}
+            {!filteredShots.length && (
+              <tr>
+                <td colSpan={columns.length}>
+                  <div className="empty-state">当前筛选下没有镜头</div>
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -378,6 +417,7 @@ function EditableArea({ value, disabled, placeholder, onCommit }: {
       className="cell-textarea"
       disabled={disabled}
       value={draft}
+      rows={textareaRows(draft)}
       placeholder={placeholder}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => draft !== value && onCommit(draft)}
@@ -421,12 +461,26 @@ function AutoSaveArea({ value, disabled, placeholder, onSave }: {
 
   const label = status === 'editing' ? '编辑中' : status === 'saving' ? '保存中' : status === 'saved' ? '已保存' : status === 'error' ? '保存失败' : ''
 
+  if (disabled) {
+    const formatted = formatPromptForReading(value)
+    return (
+      <textarea
+        className="cell-textarea compact-reading-textarea"
+        disabled
+        value={formatted}
+        rows={textareaRows(formatted)}
+        placeholder={placeholder}
+      />
+    )
+  }
+
   return (
     <div className="autosave-cell">
       <textarea
         className="cell-textarea"
         disabled={disabled}
         value={draft}
+        rows={textareaRows(draft)}
         placeholder={placeholder}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={() => { void save(draft) }}

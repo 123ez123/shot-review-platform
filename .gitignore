@@ -5,5 +5,7 @@ backend/dist/
 projects/
 assets/
 backend/.env
+users.json
+账号密码和权限.txt
 *.log
 .codex-logs/

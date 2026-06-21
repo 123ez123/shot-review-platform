@@ -1,5 +1,5 @@
 import { Copy, Maximize2, Wand2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { polishPromptGrid } from '../../api'
 import type { PromptGrid, Shot } from '../../types'
 
@@ -14,11 +14,16 @@ interface PromptPanelProps {
 
 type PolishStatus = 'idle' | 'loading' | 'done' | 'error'
 
+function formatPromptForReading(value: string) {
+  return value.replace(/\s*【/g, '\n【').trim()
+}
+
 export function PromptPanel({ projectId, shots, promptGrids, gridsLoading }: PromptPanelProps) {
   const [polishedPrompts, setPolishedPrompts] = useState<Record<string, string>>({})
   const [polishStatus, setPolishStatus] = useState<Record<string, PolishStatus>>({})
   const [activeGridId, setActiveGridId] = useState('')
   const [fullscreenOpen, setFullscreenOpen] = useState(false)
+  const autoPolishing = useRef(new Set<string>())
 
   useEffect(() => {
     if (!promptGrids.length) {
@@ -35,7 +40,14 @@ export function PromptPanel({ projectId, shots, promptGrids, gridsLoading }: Pro
     [activeGridId, promptGrids],
   )
 
-  const gridText = (grid: PromptGrid) => polishedPrompts[grid.grid_id] || grid.prompt
+  const hasPolishedText = (grid: PromptGrid) => Boolean(polishedPrompts[grid.grid_id] || grid.is_polished)
+
+  const gridText = (grid: PromptGrid) => {
+    const polished = polishedPrompts[grid.grid_id]
+    if (polished) return polished
+    if (grid.is_polished) return grid.prompt
+    return '正在 AI 润色这组多宫格提示词，完成后这里会直接显示最终稿。'
+  }
 
   const copyAllGrids = async () => {
     await navigator.clipboard.writeText(promptGrids.map((grid) => gridText(grid)).join('\n\n====================\n\n'))
@@ -49,19 +61,33 @@ export function PromptPanel({ projectId, shots, promptGrids, gridsLoading }: Pro
       const result = await polishPromptGrid(projectId, grid.grid_id)
       setPolishedPrompts((current) => ({ ...current, [grid.grid_id]: result.prompt }))
       setPolishStatus((current) => ({ ...current, [grid.grid_id]: 'done' }))
+      autoPolishing.current.delete(grid.grid_id)
     } catch {
       setPolishStatus((current) => ({ ...current, [grid.grid_id]: 'error' }))
+      autoPolishing.current.delete(grid.grid_id)
     }
   }
+
+  useEffect(() => {
+    for (const grid of promptGrids) {
+      if (hasPolishedText(grid) || autoPolishing.current.has(grid.grid_id)) continue
+      autoPolishing.current.add(grid.grid_id)
+      void polishGrid(grid)
+    }
+    // 进入提示词面板后自动把基础拆分稿润色成最终稿，用户界面不直接展示基础稿。
+  }, [promptGrids, projectId])
+
   const statusLabel = (grid: PromptGrid) => {
+    if (hasPolishedText(grid)) return '已润色'
     const status = polishStatus[grid.grid_id] || 'idle'
     if (status === 'loading') return '润色中'
     if (status === 'done') return '已润色'
     if (status === 'error') return '润色失败'
     return '未润色'
   }
-  const activeText = activeGrid ? gridText(activeGrid) : ''
+  const activeText = activeGrid ? formatPromptForReading(gridText(activeGrid)) : ''
   const activeStatus = activeGrid ? polishStatus[activeGrid.grid_id] || 'idle' : 'idle'
+  const activeHasPolishedText = activeGrid ? hasPolishedText(activeGrid) : false
 
   return (
     <aside className="prompt-panel">
@@ -108,9 +134,9 @@ export function PromptPanel({ projectId, shots, promptGrids, gridsLoading }: Pro
                       onClick={() => polishGrid(activeGrid)}
                     >
                       <Wand2 size={15} />
-                      AI 润色
+                      {activeHasPolishedText ? '重新润色' : 'AI 润色'}
                     </button>
-                    <button className="secondary-button" onClick={() => copyGrid(activeGrid)}>
+                    <button className="secondary-button" onClick={() => copyGrid(activeGrid)} disabled={!activeHasPolishedText}>
                       <Copy size={15} />
                       复制
                     </button>
@@ -134,7 +160,7 @@ export function PromptPanel({ projectId, shots, promptGrids, gridsLoading }: Pro
                     <span>{activeGrid.scene}</span>
                   </div>
                   <div className="grid-card-actions">
-                    <button className="secondary-button" onClick={() => copyGrid(activeGrid)}>
+                    <button className="secondary-button" onClick={() => copyGrid(activeGrid)} disabled={!activeHasPolishedText}>
                       <Copy size={15} />
                       复制
                     </button>

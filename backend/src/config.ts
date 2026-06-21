@@ -9,6 +9,8 @@ export const config = {
   host: process.env.HOST ?? '0.0.0.0',
   projectsDir: (process.env.PROJECTS_DIR ?? path.join(defaultRoot, 'projects')).replace(/\\/g, '/'),
   assetsDir: (process.env.ASSETS_DIR ?? path.join(defaultRoot, 'assets')).replace(/\\/g, '/'),
+  usersFile: (process.env.USERS_FILE ?? path.join(defaultRoot, 'users.json')).replace(/\\/g, '/'),
+  uploadMaxBytes: Number(process.env.UPLOAD_MAX_BYTES ?? 20 * 1024 * 1024),
   authDevBypass: process.env.AUTH_DEV_BYPASS === 'true',
   llm: {
     baseUrl: process.env.LLM_BASE_URL ?? 'https://api.openai.com/v1',

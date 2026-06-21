@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { BackupSummary, ProjectDetail, ProjectSummary, PromptGrid, ReviewStatus, Shot, User } from '../types'
+import type { BackupSummary, DeletedProjectSummary, ProjectDetail, ProjectSummary, PromptGrid, ReviewStatus, Shot, User } from '../types'
 
 // ----- 提示词整体返回类型 -----
 export interface AllPrompts {
@@ -32,6 +32,16 @@ export async function createProject(title: string) {
 
 export async function deleteProject(projectId: string) {
   await api.delete(`/projects/${projectId}`)
+}
+
+export async function listDeletedProjects() {
+  const res = await api.get<DeletedProjectSummary[]>('/projects/trash')
+  return res.data
+}
+
+export async function restoreDeletedProject(trashId: string) {
+  const res = await api.post<ProjectDetail>(`/projects/trash/${encodeURIComponent(trashId)}/restore`)
+  return res.data
 }
 
 export async function getProject(projectId: string) {

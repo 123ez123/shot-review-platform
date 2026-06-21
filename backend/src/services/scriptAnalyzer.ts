@@ -72,27 +72,51 @@ function extractShotMeta(description: string): { shot_type: string; camera_angle
   return result
 }
 
-// ============================================================
-// 从 description + asset_mentions 推断制作等级（兜底）
-// ============================================================
-function extractTierFallback(description: string, mentions: AssetMention[]): 'S' | 'A' | 'B' | 'C' {
-  const charCount = mentions.filter((m) => m.type === 'character').length
+type Tier = 'S' | 'A' | 'B' | 'C'
 
-  // S 级：角色人数 ≥ 5
+function visibleCharacterCount(text: string, mentions: AssetMention[]) {
+  const names = mentions
+    .filter((mention) => mention.type === 'character')
+    .map((mention) => mention.name.trim())
+    .filter(Boolean)
+  return new Set(names.filter((name) => {
+    const shortName = name.replace(/精灵$/g, '')
+    return text.includes(name) || (!!shortName && text.includes(shortName))
+  })).size
+}
+
+function beatCharacterCount(beatId: number | undefined, beatAnalysis?: BeatAnalysis | null) {
+  if (!beatId || !beatAnalysis?.beats?.length) return 0
+  return beatAnalysis.beats.find((beat) => beat.beat_id === beatId)?.characters_present?.length ?? 0
+}
+
+// ============================================================
+// 制作等级复核：模型给 tier 后，代码按既定规则再纠偏
+// ============================================================
+function normalizeTierByRules(shot: AnalyzedShot, mentions: AssetMention[], beatAnalysis?: BeatAnalysis | null): Tier {
+  // 分级只看剧本文本和导演画面描述；prompt 里有通用制作规则，混进去会误判。
+  const text = `${shot.script_text ?? ''}\n${shot.description ?? ''}`
+  const beatChars = beatCharacterCount(shot.beat_id, beatAnalysis)
+  const visibleChars = visibleCharacterCount(text, mentions)
+  const charCount = Math.max(beatChars, visibleChars)
+  const shotType = shot.shot_type ?? ''
+  const isDetailShot = /(屏幕|按钮|手指|手部|指尖|通讯卡|道具|齿轮|星灯|裂纹|倒影|嘴唇|眼睛|瞳孔|头顶|花瓣|光标)/.test(text)
+  const isEmptyOrSetting = /(空镜|定场|外景|花店外景|无角色|尚未出现)/.test(text)
+  const isKeyEmotion = /(关键|转折|高潮|冲突|对峙|爆发|崩溃|决裂|重逢|离别|释然|告别|成长|修复完成)/.test(text)
+  const isActionDense = /(打斗|碰撞|弹射|飞溅|追逐|冲刺|攻击|拳|踢|战斗|爆炸|剧烈|高速|群体|风暴|覆盖|扩散)/.test(text)
+
+  // S 级：大量角色同场，通常需要人工制作兜底。
   if (charCount >= 5) return 'S'
 
-  // A 级：角色人数 ≥ 4 或关键情绪转折
-  if (charCount >= 4) return 'A'
-  if (/转折|高潮|冲突|对峙|爆发|崩溃|决裂|重逢|离别/.test(description)) return 'A'
+  // C 级：空镜、定场、屏幕/手部/道具/局部特写，低优先级。
+  if (visibleChars === 0 || isEmptyOrSetting) return 'C'
+  if ((shotType === 'ECU' || shotType === 'CU') && isDetailShot && visibleChars <= 1 && !isActionDense) return 'C'
 
-  // C 级：空镜、远景定场、无角色
-  if (charCount === 0) return 'C'
-  if (/空镜|远景|定场|establishing/.test(description) && charCount <= 1) return 'C'
+  // A 级：多人复杂关键情绪/戏剧转折。普通单人特写不能升 A。
+  if (charCount >= 4 && isKeyEmotion) return 'A'
 
-  // B 级：打斗/动作密集型（默认）
-  if (/打斗|碰撞|弹射|飞溅|追逐|冲刺|攻击|拳|踢|战斗|爆炸/.test(description)) return 'B'
-
-  // 默认 B
+  // B 级：常规 AI 生成镜头，包括双人表演、单人表演和动态动作。
+  if (isActionDense) return 'B'
   return 'B'
 }
 
@@ -123,6 +147,7 @@ function fallbackAnalyze(script: string): AnalyzedShot[] {
       asset_mentions: mentions,
     }
     shot.prompt = buildPrompt(shot)
+    shot.tier = normalizeTierByRules(shot, mentions)
     return shot
   })
 }
@@ -156,9 +181,10 @@ function sanitizeFilmPromptText(value: string) {
     .replace(/（?代替(问号|感叹号|灯泡|文字泡|气泡|弹幕|星星)[^，。；\n）]*）?/g, '以抽象光影脉冲表现情绪')
     .replace(/(问号|感叹号|灯泡|文字泡|省略号气泡|气泡|弹幕|黑线|漫画速度线|爱心眼|星星符号)/g, '电影化情绪光影')
     .replace(/(脚底发力|落地|地面脚印)/g, '悬浮姿态变化')
+    .replace(/(然后|接着|随后|与此同时|同时)/g, '，')
 }
 
-function normalizeShots(value: unknown, script: string): AnalyzedShot[] {
+function normalizeShots(value: unknown, script: string, beatAnalysis?: BeatAnalysis | null): AnalyzedShot[] {
   const maybeArray = Array.isArray(value)
     ? value
     : typeof value === 'object' && value && Array.isArray((value as { shots?: unknown }).shots)
@@ -190,7 +216,7 @@ function normalizeShots(value: unknown, script: string): AnalyzedShot[] {
       emotion_tag: raw.emotion_tag || '',
       comedy_amplify: raw.comedy_amplify ?? false,
       beat_id: raw.beat_id,
-      tier: (raw.tier as 'S' | 'A' | 'B' | 'C') || '',
+      tier: (raw.tier as Tier) || '',
       asset_mentions: mentions,
     }
         // 如果 LLM 没填结构化字段，从 description 文本中提取
@@ -200,10 +226,8 @@ function normalizeShots(value: unknown, script: string): AnalyzedShot[] {
       shot.camera_angle = shot.camera_angle || meta.camera_angle
       shot.emotion_tag = shot.emotion_tag || meta.emotion_tag
     }
-    // 如果 LLM 没填 tier，兜底推断
-    if (!shot.tier) {
-      shot.tier = extractTierFallback(shot.description, mentions)
-    }
+    // tier 不直接相信模型，统一按制作规则复核，避免普通特写被误标成 A。
+    shot.tier = normalizeTierByRules(shot, mentions, beatAnalysis)
     shot.prompt = shot.prompt || buildPrompt(shot)
     return shot
   })
@@ -290,6 +314,8 @@ function buildTargetedRepairPrompt(params: {
 type PipelineCallback = (phase: string, detail?: string) => void
 
 const openai = new OpenAI({ apiKey: config.llm.apiKey, baseURL: config.llm.baseUrl })
+const PHASE_B_BEATS_PER_CALL = 2
+const MAX_REPAIR_TARGETS = 12
 
 async function callLLM(systemPrompt: string, userContent: string, responseFormat: 'json_object' | 'text' = 'json_object') {
   const response = await openai.chat.completions.create({
@@ -303,6 +329,79 @@ async function callLLM(systemPrompt: string, userContent: string, responseFormat
     ],
   })
   return response.choices[0]?.message?.content ?? ''
+}
+
+async function parseJsonWithRepair(content: string, label: string, onProgress?: PipelineCallback) {
+  try {
+    return parseJsonFromModel(content)
+  } catch (err) {
+    onProgress?.('json_repair', `${label} JSON 解析失败，正在修复格式...`)
+    const repaired = await callLLM(
+      [
+        '你是严格的 JSON 修复器。',
+        '只修复用户提供内容里的 JSON 语法错误，例如缺逗号、缺括号、尾逗号、被 Markdown 包住、字符串引号错误。',
+        '不要重写内容，不要增删镜头，不要改字段含义，不要解释。',
+        '输出必须是一个合法 JSON object。',
+      ].join('\n'),
+      [
+        `【需要修复的内容类型】${label}`,
+        '【原始内容】',
+        content,
+      ].join('\n\n')
+    )
+    return parseJsonFromModel(repaired)
+  }
+}
+
+function chunkBeats(beatAnalysis: BeatAnalysis, size = PHASE_B_BEATS_PER_CALL): BeatAnalysis[] {
+  const chunks: BeatAnalysis[] = []
+  for (let index = 0; index < beatAnalysis.beats.length; index += size) {
+    const beats = beatAnalysis.beats.slice(index, index + size)
+    chunks.push({
+      beats,
+      emotion_curve_summary: beatAnalysis.emotion_curve_summary,
+      comedy_beats: (beatAnalysis.comedy_beats ?? []).filter((beatId) => beats.some((beat) => beat.beat_id === beatId)),
+    })
+  }
+  return chunks
+}
+
+function renumberShots(shots: AnalyzedShot[]) {
+  return shots.map((shot, index) => ({
+    ...shot,
+    shot_code: String((index + 1) * 10).padStart(4, '0'),
+  }))
+}
+
+async function generateShotsByBeatChunks(params: {
+  script: string
+  worldContext: string
+  beatAnalysis: BeatAnalysis
+  onProgress?: PipelineCallback
+}) {
+  const phaseBPrompt = await readPhaseBPrompt()
+  const allShots: AnalyzedShot[] = []
+  const chunks = chunkBeats(params.beatAnalysis)
+
+  for (const [index, chunk] of chunks.entries()) {
+    const beatIds = chunk.beats.map((beat) => beat.beat_id).join('、')
+    params.onProgress?.('phase_b', `正在生成动画分镜...（beat ${beatIds}，${index + 1}/${chunks.length}）`)
+    const raw = await callLLM(
+      phaseBPrompt,
+      [
+        params.worldContext,
+        `【剧本】\n${params.script}`,
+        `【当前只生成这些故事节拍】\n${JSON.stringify(chunk, null, 2)}`,
+        '【重要】只返回上述 beat_id 对应的 shots，不要返回其他 beat。shot_code 可临时填写，系统会统一重排。',
+      ].join('\n\n')
+    )
+    const parsed = await parseJsonWithRepair(raw, `Phase B 分镜镜头 beat ${beatIds}`, params.onProgress)
+    const shots = normalizeShots(parsed, params.script, params.beatAnalysis)
+      .filter((shot) => chunk.beats.some((beat) => beat.beat_id === shot.beat_id))
+    allShots.push(...shots)
+  }
+
+  return renumberShots(allShots)
 }
 
 // ============================================================
@@ -337,7 +436,7 @@ export async function analyzeScriptPipeline(
     // ---- Phase 0: 情感线提取 ----
     onProgress?.('phase_0', '正在提取情感线...')
     const emotionRaw = await callLLM(await readPhase0Prompt(), script)
-    const emotionTable = parseJsonFromModel(emotionRaw) as EmotionTable
+    const emotionTable = await parseJsonWithRepair(emotionRaw, 'Phase 0 情感线', onProgress) as EmotionTable
     const emotionText = JSON.stringify(emotionTable, null, 2)
 
     // ---- Phase A: 故事节拍 ----
@@ -346,16 +445,13 @@ export async function analyzeScriptPipeline(
       await readPhaseAPrompt(),
       `【剧本】\n${script}\n\n【情感分析表】\n${emotionText}${worldContext}`
     )
-    const beatAnalysis = parseJsonFromModel(beatRaw) as BeatAnalysis
+    const beatAnalysis = await parseJsonWithRepair(beatRaw, 'Phase A 故事节拍', onProgress) as BeatAnalysis
     const beatText = JSON.stringify(beatAnalysis, null, 2)
 
     // ---- Phase B: 动画分镜生成 ----
-    onProgress?.('phase_b', '正在生成动画分镜...')
-    let shotsRaw = await callLLM(
-      await readPhaseBPrompt(),
-      `${worldContext}【剧本】\n${script}\n\n【故事节拍表】\n${beatText}`
-    )
-    let shots = normalizeShots(parseJsonFromModel(shotsRaw), script)
+    // 新手友好说明：这里不再一次性让模型生成全片。分块生成更稳定，
+    // 某一段出错时也更容易修复，不会把前面已经好的镜头一起带乱。
+    let shots: AnalyzedShot[] = await generateShotsByBeatChunks({ script, worldContext, beatAnalysis, onProgress })
 
     // ---- Phase C: 审核 + 最多 3 轮重试 ----
     const reviewPrompt = await readReviewPrompt()
@@ -368,7 +464,7 @@ export async function analyzeScriptPipeline(
           reviewPrompt,
           `【故事节拍表】\n${beatText}\n\n【分镜镜头列表】\n${JSON.stringify({ shots }, null, 2)}`
         )
-        reviewResult = parseJsonFromModel(reviewRaw) as ReviewResult
+        reviewResult = await parseJsonWithRepair(reviewRaw, `Phase C 第 ${round} 轮审核`, onProgress) as ReviewResult
         reviewResult.rounds = round
 
         if (reviewResult.status === 'pass') break
@@ -380,10 +476,14 @@ export async function analyzeScriptPipeline(
             onProgress?.('review', '审核未通过，但没有定位到具体镜头号，保留当前结果等待人工修改。')
             break
           }
+          if (targetCodes.length > MAX_REPAIR_TARGETS) {
+            onProgress?.('review', `审核定位到 ${targetCodes.length} 个问题镜头，超过自动局部修复上限 ${MAX_REPAIR_TARGETS}；为避免大面积重写，保留当前结果等待人工确认。`)
+            break
+          }
 
           const issuesText = JSON.stringify(reviewResult.issues, null, 2)
           onProgress?.('phase_b', `审核未通过，正在局部修复 ${targetCodes.length} 个问题镜头（第 ${round} 轮）...`)
-          shotsRaw = await callLLM(
+          const shotsRaw = await callLLM(
             buildTargetedRepairPrompt({
               phaseBPrompt: await readPhaseBPrompt(),
               issuesText,
@@ -397,7 +497,7 @@ export async function analyzeScriptPipeline(
               `【本轮只允许返回这些镜头号】\n${targetCodes.join('、')}`,
             ].join('\n\n')
           )
-          const repairedShots = normalizeShots(parseJsonFromModel(shotsRaw), script)
+          const repairedShots = normalizeShots(await parseJsonWithRepair(shotsRaw, `局部修复第 ${round} 轮`, onProgress), script, beatAnalysis)
           shots = ensureCameraVariation(mergeRepairedShots(shots, repairedShots, targetCodes))
         }
       } catch (reviewErr) {

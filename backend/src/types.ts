@@ -26,6 +26,7 @@ export interface ShotVersion {
   filename: string
   original_name: string
   uploaded_by: string
+  uploaded_by_id?: string
   uploaded_at: string
   note?: string
 }
@@ -62,6 +63,8 @@ export interface Project {
   script: string
   worldview: string
   shot_order: string[]
+  // 保存每组多宫格的 AI 润色最终稿，避免每次打开项目都看到基础拆分稿。
+  prompt_grid_prompts?: Record<string, { prompt: string; updated_at: string }>
   created_at: string
   updated_at: string
 }
@@ -88,6 +91,7 @@ export interface PromptGrid {
   scene: string
   summary: string
   prompt: string
+  is_polished?: boolean
 }
 
 export interface BackupSummary {

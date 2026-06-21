@@ -117,7 +117,6 @@ export function ScriptPage() {
       <div className="page-heading">
         <div>
           <h1>{project.data?.title ?? '剧本'}</h1>
-          <p>AI 自动进行：情感线提取 → 故事节拍 → 动画分镜生成 → 自审核对</p>
         </div>
         <div className="actions">
           <Link className="secondary-button" to={`/projects/${projectId}/workspace`}>
@@ -164,7 +163,7 @@ export function ScriptPage() {
 
       {analyzeDone && (
         <div className="success-banner">
-          <span>拆分完成，已保存到项目。</span>
+          <span>拆分完成，已保存到项目。旧镜头图片会归档保留，不会直接删除。</span>
           <Link className="secondary-button" to={`/projects/${projectId}/workspace`}>查看审核表格</Link>
           <Link className="secondary-button" to={`/projects/${projectId}/workspace?tab=prompt`}>查看提示词面板</Link>
         </div>
@@ -176,10 +175,7 @@ export function ScriptPage() {
       <details className="worldview-section" open={worldviewOpen} onToggle={(e) => setWorldviewOpen((e.target as HTMLDetailsElement).open)}>
         <summary className="worldview-summary">
           <Globe size={16} />
-          <span>世界观设定（选填）</span>
-          <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>
-            — 描述此剧本所属世界观的视觉规则，AI 生成分镜时会严格遵守
-          </span>
+          <span>世界观</span>
           <span style={{ marginLeft: 'auto' }}>
             {worldviewOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </span>
@@ -188,7 +184,7 @@ export function ScriptPage() {
           className="worldview-input"
           value={worldview}
           onChange={(e) => setWorldview(e.target.value)}
-          placeholder={`例如：\n- 精灵腿部微微弯曲，悬浮在空中行走，脚底带有微光粒子\n- 建筑为哥特式浮空城堡，尖顶直插云霄\n- 光线永远处于黄昏的金色暖调\n- 法杖由水晶和藤蔓缠绕构成，释放魔法时有符文光效\n- 角色的衣物会随风轻微飘动，即使室内也有微风吹拂感`}
+          placeholder="补充角色、场景、画风、世界规则。"
           disabled={running}
           rows={5}
         />
@@ -198,7 +194,7 @@ export function ScriptPage() {
         className="script-input"
         value={script}
         onChange={(e) => setScript(e.target.value)}
-        placeholder="粘贴剧本。系统会先提取情感线，再构建故事节拍，最后生成动画分镜并自动审核。"
+        placeholder="粘贴剧本内容。"
         disabled={running}
       />
     </section>

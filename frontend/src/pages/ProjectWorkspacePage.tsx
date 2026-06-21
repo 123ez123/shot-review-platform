@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DatabaseBackup, FileText, MessageSquareText, TableProperties } from 'lucide-react'
+import { DatabaseBackup, FileText, MessageSquareText, TableProperties, UploadCloud } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   approveShotVersion,
@@ -17,24 +17,27 @@ import {
   uploadShotImage,
 } from '../api'
 import { ImagePreview } from '../components/ImagePreview/ImagePreview'
+import { ArtistUploadBoard } from '../components/ArtistUploadBoard/ArtistUploadBoard'
 import { PromptPanel } from '../components/PromptPanel/PromptPanel'
 import { ReviewTable } from '../components/ReviewTable/ReviewTable'
 import { useUiStore } from '../stores/uiStore'
 import type { Shot } from '../types'
 
-type WorkspaceTab = 'review' | 'prompt'
+type WorkspaceTab = 'review' | 'upload' | 'prompt'
 
 export function ProjectWorkspacePage() {
   const { projectId = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
-  const initialTab = searchParams.get('tab') === 'prompt' ? 'prompt' : 'review'
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab)
+  const user = useQuery({ queryKey: ['me'], queryFn: me })
+  const initialTab = searchParams.get('tab') === 'prompt' ? 'prompt' : searchParams.get('tab') === 'upload' ? 'upload' : 'review'
+  const defaultTab = user.data?.role === 'artist' && initialTab === 'review' ? 'upload' : initialTab
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(defaultTab)
   const [preview, setPreview] = useState<{ src: string; title: string }>()
   const [backupOpen, setBackupOpen] = useState(false)
+  const didApplyArtistDefault = useRef(false)
   const selectedShotId = useUiStore((state) => state.selectedShotId)
   const setSelectedShotId = useUiStore((state) => state.setSelectedShotId)
-  const user = useQuery({ queryKey: ['me'], queryFn: me })
   const project = useQuery({ queryKey: ['project', projectId], queryFn: () => getProject(projectId), enabled: Boolean(projectId) })
   const promptGrids = useQuery({
     queryKey: ['prompt-grids', projectId, project.data?.updated_at],
@@ -50,10 +53,25 @@ export function ProjectWorkspacePage() {
   const canReview = user.data?.role === 'admin' || user.data?.role === 'director'
   const canEditPrompt = user.data?.role === 'admin'
   const canUpload = user.data?.role === 'admin' || user.data?.role === 'artist'
+  const canDeleteVersion = (version: Shot['versions'][number]) => {
+    if (canReview) return true
+    if (user.data?.role !== 'artist') return false
+    return version.uploaded_by_id ? version.uploaded_by_id === user.data.id : version.uploaded_by === user.data.name
+  }
+
+  useEffect(() => {
+    if (didApplyArtistDefault.current) return
+    if (user.data?.role === 'artist' && !searchParams.get('tab') && activeTab === 'review') {
+      didApplyArtistDefault.current = true
+      setActiveTab('upload')
+      setSearchParams({ tab: 'upload' })
+    }
+  }, [activeTab, searchParams, setSearchParams, user.data?.role])
 
   const changeTab = (tab: WorkspaceTab) => {
     setActiveTab(tab)
     if (tab === 'prompt') setSearchParams({ tab: 'prompt' })
+    else if (tab === 'upload') setSearchParams({ tab: 'upload' })
     else setSearchParams({})
   }
 
@@ -115,7 +133,6 @@ export function ProjectWorkspacePage() {
       <div className="workspace-header">
         <div>
           <h1>{project.data.title}</h1>
-          <p>审核表格确认分镜，提示词面板供制作人员复制到外部工具。</p>
         </div>
         <div className="actions">
           {user.data?.role === 'admin' && (
@@ -135,7 +152,6 @@ export function ProjectWorkspacePage() {
         <div className="backup-panel">
           <div>
             <h2>自动备份</h2>
-            <p>系统保存前会保留最近 50 个 JSON 快照，恢复不会删除已上传图片。</p>
           </div>
           {backups.isLoading ? (
             <span className="muted">读取备份中</span>
@@ -166,6 +182,12 @@ export function ProjectWorkspacePage() {
           <TableProperties size={17} />
           审核表格
         </button>
+        {canUpload && (
+          <button className={activeTab === 'upload' ? 'workspace-tab active' : 'workspace-tab'} onClick={() => changeTab('upload')}>
+            <UploadCloud size={17} />
+            上传工作台
+          </button>
+        )}
         <button className={activeTab === 'prompt' ? 'workspace-tab active' : 'workspace-tab'} onClick={() => changeTab('prompt')}>
           <MessageSquareText size={17} />
           提示词面板
@@ -178,12 +200,21 @@ export function ProjectWorkspacePage() {
         </div>
       )}
 
-      {activeTab === 'review' ? (
+      {activeTab === 'upload' ? (
+        <ArtistUploadBoard
+          project={project.data}
+          canDeleteVersion={canDeleteVersion}
+          onUpload={(shot, file) => uploadMutation.mutate({ shot, file })}
+          onDeleteVersion={(shot, version) => window.confirm(`删除 ${shot.shot_code} 的 v${version} 候选图？`) && deleteVersionMutation.mutate({ shot, version })}
+          onPreview={(src, title) => setPreview({ src, title })}
+        />
+      ) : activeTab === 'review' ? (
         <ReviewTable
           project={project.data}
           canReview={canReview}
           canEditPrompt={canEditPrompt}
           canUpload={canUpload}
+          canDeleteVersion={canDeleteVersion}
           onCreateShot={(afterShot) => createMutation.mutate(afterShot)}
           onDeleteShot={(shot) => window.confirm(`删除镜头 ${shot.shot_code}？`) && deleteMutation.mutate(shot)}
           onUpdateShot={(shot, patch) => updateMutation.mutateAsync({ shot, patch })}

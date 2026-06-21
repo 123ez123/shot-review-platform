@@ -19,6 +19,10 @@ function sanitizePolishedPrompt(value: string) {
     .replace(/镜头号\s*[=:：]\s*[^\n。；]*/g, '')
     .replace(/(?:shot[_\s-]?code|shot\s*code)\s*[=:：]\s*[^\n。；]*/gi, '')
     .replace(/(?:镜头|Shot)\s*[#＃]?\s*\d{1,4}\s*[：:、.-]?/gi, '')
+    .replace(/为\s*Nano Banana\s*\/\s*GPT Image 2\s*生成/g, '')
+    .replace(/生成时/g, '画面中')
+    .replace(/请你/g, '')
+    .replace(/模型/g, '画面')
     .replace(/Panel\s*(\d{1,2})\s*[：:、.-]?/gi, '第 $1 格')
     .replace(/禁止任何漫画符号[^。；\n]*(。|；)?/g, '情绪只通过真实 3D 表演、镜头、光影、粒子和道具反应传达。')
     .replace(/禁止出现任何漫画符号[^。；\n]*(。|；)?/g, '所有情绪都用真实 3D 表演、镜头运动、光影变化和粒子效果传达。')
@@ -40,6 +44,10 @@ function sanitizePolishedPrompt(value: string) {
     .replace(/行走|走路|跑步/g, '漂浮移动')
     .replace(/落地/g, '悬浮停顿')
     .replace(/脚底发力/g, '悬浮轨迹变化')
+    .replace(/(不能|不得|不可|禁止)站地、?漂浮移动或漂浮移动或悬浮停顿/g, '始终离地悬浮')
+    .replace(/(不能|不得|不可|禁止)站地、?漂浮移动、?漂浮移动或悬浮停顿/g, '始终离地悬浮')
+    .replace(/(不能|不得|不可|禁止)站地、?漂浮移动、?漂浮移动、?悬浮停顿/g, '始终离地悬浮')
+    .replace(/(不能|不得|不可|禁止)[^。；\n]*(悬浮停顿|漂浮移动)[^。；\n]*(。|；)?/g, '始终离地悬浮，用漂移、绕飞、空中停顿表达运动。')
     .replace(/禁止悬浮、?漂浮移动(?:或|、)漂浮移动/g, '禁止站地、走路或跑步')
     .replace(/不能悬浮、?漂浮移动(?:或|、)漂浮移动/g, '不能站地、走路或跑步')
     .replace(/不可悬浮、?漂浮移动(?:或|、)漂浮移动/g, '不可站地、走路或跑步')
@@ -49,6 +57,14 @@ function sanitizePolishedPrompt(value: string) {
     .replace(/不得有[^。；\n]*(漂浮移动|悬浮停顿)[^。；\n]*姿态/g, '不得站地、走路、跑步、落地或接触地面')
     .replace(/不得出现站地[^。；\n]*(漂浮移动|悬浮轨迹变化)[^。；\n]*/g, '不得出现站地、走路、跑步、落地或接触地面')
     .replace(/不能出现站地[^。；\n]*(漂浮移动|悬浮轨迹变化)[^。；\n]*/g, '不能出现站地、走路、跑步、落地或接触地面')
+    .replace(/所有精灵必须离地悬浮/g, '所有精灵离地悬浮')
+    .replace(/不站地、?不?漂浮移动、?不?漂浮移动/g, '不站地、不走路、不跑步')
+    .replace(/不站地、?保持漂浮移动、?不漂浮移动/g, '不站地、不走路、不跑步')
+    .replace(/不能站地、?不能?漂浮移动、?不能?漂浮移动/g, '不能站地、不能走路、不能跑步')
+    .replace(/不能站地、?保持漂浮移动、?不能漂浮移动/g, '不能站地、不能走路、不能跑步')
+    .replace(/不可站地、?不可?漂浮移动、?不可?漂浮移动/g, '不可站地、不可走路、不可跑步')
+    .replace(/不可站地、?保持漂浮移动、?不可漂浮移动/g, '不可站地、不可走路、不可跑步')
+    .replace(/(禁止|不得|不能)([^。；\n]*(?:漫画|文字|符号|编号|拟声字|字幕)[^。；\n]*)/g, '画面无$2')
     .replace(/电影化表演细节(?:、电影化表演细节)*/g, '文字标记')
 }
 
@@ -132,32 +148,41 @@ function coreCharacterRule(characters: string[]) {
   return `本组核心角色：${characters.join('、')}。全景、中景、过肩和多人镜头要保持核心角色可追踪；脸部特写、手部特写、道具特写只描述画面真实看得到的主体，不硬塞其他角色。若某格是单主体特写，相邻格必须交代其他核心角色的位置或反应，保证连续性。`
 }
 
+function characterPositionContract(characters: string[]) {
+  if (characters.length <= 1) return ''
+  return [
+    `核心角色站位追踪：${characters.join('、')} 是本组连续画面的核心角色。`,
+    '每一格都要让观众知道这些角色在空间中的关系：多人镜头写清左/中/右、前景/中景/背景、朝向和视线；单主体特写只写画面真实可见的人或道具，但相邻格要用过肩、边缘剪影、倒影、虚化背景或下一格反应重新交代其他核心角色。',
+    '角色离开画面必须有动作原因；没有离开原因时，不能让核心角色在连续格中凭空消失。',
+  ].join(' ')
+}
+
 function cameraVarietyPlan(panelIndex: number, panelCount: 4 | 6 | 9) {
   const plans: Record<4 | 6 | 9, string[]> = {
     4: [
-      '镜头变化建议：定场远/全景，轻微俯角或斜向纵深，先交代空间方向。',
+      '镜头变化建议：定场远/全景，根据场景需要用平视、轻微俯角或斜向纵深交代空间方向。',
       '镜头变化建议：过肩中景，前景保留另一角色肩颈或剪影，形成视线关系。',
-      '镜头变化建议：低角度近景或桌面高度特写，用前景遮挡和透视突出动作。',
-      '镜头变化建议：拉回中远景或高角度收束，让所有核心角色和关键道具同框。',
+      '镜头变化建议：近景或桌面高度特写，用前景遮挡和透视突出剧情动作；只有需要力量/压迫时才用低角度。',
+      '镜头变化建议：拉回中远景或宽景收束，让所有核心角色和关键道具同框；高角度只在需要总览或弱势感时使用。',
     ],
     6: [
-      '镜头变化建议：远景/全景定场，轻微俯拍，建立空间和角色距离。',
+      '镜头变化建议：远景/全景定场，按空间需求选择平视或轻微俯拍，建立角色距离。',
       '镜头变化建议：过肩中景，前景虚化一个角色，焦点给另一角色动作。',
-      '镜头变化建议：低角度近景，从桌面、地面或道具高度仰拍，强化透视。',
+      '镜头变化建议：近景，从桌面、地面或道具高度拍摄，强化道具和动作；低角度只用于压迫、仰望或力量变化。',
       '镜头变化建议：斜向侧拍中景，角色形成前后景错位，不能平铺站一排。',
       '镜头变化建议：特写或极特写，但用倒影/边缘轮廓保留其他核心角色。',
-      '镜头变化建议：宽一些的收束镜头，高角度或后拉，所有核心角色同框。',
+      '镜头变化建议：宽一些的收束镜头，后拉或稳定平视，所有核心角色同框；高角度仅在需要空间总览时使用。',
     ],
     9: [
-      '镜头变化建议：远景/全景定场，轻微俯角或斜向纵深，建立场景方向。',
+      '镜头变化建议：远景/全景定场，用平视、轻微俯角或斜向纵深建立场景方向，选择必须符合剧情视点。',
       '镜头变化建议：过肩中景，前景虚化一个角色，焦点给另一角色反应。',
-      '镜头变化建议：低角度近景，从柜台/地面/道具高度仰拍，压出透视。',
-      '镜头变化建议：高角度或斜俯拍，展示道具位置和角色之间的距离。',
-      '镜头变化建议：手部动作近景，浅景深，但另一核心角色要在背景或倒影中可见。',
+      '镜头变化建议：近景，从柜台/地面/道具高度拍摄，压出透视；只有角色被压迫、鼓起勇气或力量变化时才用低角度。',
+      '镜头变化建议：中远景或高角度总览，展示道具位置和角色距离；如果只是平等交流，保持自然平视或斜侧视。',
+      '镜头变化建议：手部动作近景或道具特写，浅景深，只拍画面真实可见主体，不硬塞其他角色。',
       '镜头变化建议：侧向跟拍/横向中景，表现角色位置变化和运动轨迹。',
-      '镜头变化建议：前景微距或道具特写，必须通过倒影、边缘轮廓或虚化背景保留全部核心角色。',
+      '镜头变化建议：前景微距、道具特写或环境留白镜头，用光影和空间压力承接情绪。',
       '镜头变化建议：双人/多人中景，稳定对视关系，情绪留停顿。',
-      '镜头变化建议：宽景收束，可用轻微鸟瞰/后拉，所有核心角色与关键道具同框。',
+      '镜头变化建议：宽景收束，可用后拉、稳定平视或轻微鸟瞰；鸟瞰只用于空间余韵、距离感或命运感。',
     ],
   }
   return plans[panelCount][panelIndex - 1] ?? '镜头变化建议：与相邻格明显不同，避免重复平视中景。'
@@ -185,8 +210,8 @@ function shotLine(shot: Shot, panelIndex: number, characters: string[], worldvie
 function fillerLine(panelIndex: number, kind: '定场' | '反应' | '过渡', shots: Shot[], characters: string[], worldview?: string) {
   const scene = sceneForGroup(shots)
   const characterContinuity = coreCharacterRule(characters)
-  if (kind === '定场') return `第 ${panelIndex} 格（只表示阅读顺序，不要画出编号）：全景(FS)，平视机位。${scene}的清晰定场画面，交代角色悬浮位置、人物距离和空间方向，为后续动作建立连续性；前景、中景、背景层次清楚。${characterContinuity} 世界观：${worldviewForPanel(worldview)}`
-  if (kind === '反应') return `第 ${panelIndex} 格（只表示阅读顺序，不要画出编号）：特写(CU)，轻微推近。角色对上一格动作做出明确面部反应，用眼神、呼吸、嘴角和肩颈表现情绪，不新增资产和剧情；其他核心角色必须通过前景过肩、倒影、虚化背景或边缘轮廓保留在画面中，背景保持上一格空间方向。${characterContinuity} 世界观：${worldviewForPanel(worldview)}`
+  if (kind === '定场') return `第 ${panelIndex} 格（只表示阅读顺序，不要画出编号）：远景或全景(FS/ELS)，机位根据剧情视点选择平视、轻微俯角或斜向纵深。${scene}的清晰定场画面，交代角色站位/悬浮位置、人物距离和空间方向，为后续动作建立连续性；前景、中景、背景层次清楚。${characterContinuity} 世界观：${worldviewForPanel(worldview)}`
+  if (kind === '反应') return `第 ${panelIndex} 格（只表示阅读顺序，不要画出编号）：特写(CU)或中近景(MCU)，轻微推近。角色对上一格动作做出明确面部反应，用眼神、呼吸、嘴角和肩颈表现情绪，不新增资产和剧情；若是单主体特写，只描述画面真实可见主体，其他核心角色由相邻格交代位置或反应。${characterContinuity} 世界观：${worldviewForPanel(worldview)}`
   return `第 ${panelIndex} 格（只表示阅读顺序，不要画出编号）：中景(MS)，顺接上一格运动方向。用一个连贯过渡动作连接前后格，保持同一场景、同一角色、同一悬浮高度和同一表演节奏；透视和站位不能跳变。${characterContinuity} 世界观：${worldviewForPanel(worldview)}`
 }
 
@@ -217,18 +242,22 @@ function buildPrompt(group: Shot[], index: number, worldview?: string): PromptGr
   const worldGuide = worldview?.trim()
     ? `世界观约束：${cleanWorldview(worldview)}`
     : '世界观约束：遵循剧本已有设定，不额外发明资产外观。'
+  const positionGuide = characterPositionContract(characters)
 
   const prompt = [
-    `第 ${index} 组，${panelCount} 格连续分镜表，${layout} grid，场景：${scene}。为 Nano Banana / GPT Image 2 生成一张专业 storyboard sheet，表现这一段连续剧情：${summary}。每一格都必须是独立 16:9 横向电影画幅。`,
+    `第 ${index} 组，${panelCount} 格连续分镜表，${layout} grid，场景：${scene}。专业 3D 动画电影 storyboard sheet，表现这一段连续剧情：${summary}。每一格都是独立 16:9 横向电影画幅。`,
     '',
     '风格声明：电影级 3D 动画分镜，镜头语言清晰，表演动作可读，情绪逐格递进。画面不要像单张海报，要像专业动画制作中的连续分镜板。',
     '',
     `资产引用说明：${assetGuide}。不要重新设计角色、场景和道具，不要编造资产外观细节；所有格都必须严格沿用用户提供的参考图作为唯一视觉资产依据。`,
     '',
     `视觉基调：${worldGuide} 色彩、光线和构图服务于剧本情绪，保持同一空间方向、角色站位和道具连续性。`,
+    positionGuide,
     characters.length > 1 ? `核心角色连续性：本组核心角色是 ${characters.join('、')}。全景、中景、过肩和多人镜头要保持角色位置、朝向和视线关系可追踪；脸部特写、手部特写、道具特写只描述画面真实可见主体，不要为了凑人数硬塞其他角色。若某格只拍单主体特写，相邻格必须交代其他核心角色的位置或反应，保证观众知道他们仍在同一空间。` : '',
     '',
-    `镜头多样性硬规则：整组必须混合远景/全景/中景/近景/特写；必须出现低角度、俯拍或高角度、过肩、斜向纵深、前景遮挡/微距特写等多种拍法。相邻格不能都是平视中景或平视近景；整组平视镜头不超过三格，中近景不超过四格。`,
+    `叙事节奏：按 storyboard sheet 的连续阅读方式组织，前段建立空间和人物关系，中段推进动作和冲突，后段给情绪峰值、反应或余韵。不要九格都同样密度；动作格更紧，情绪格允许留白、空镜、道具特写或背影停顿。`,
+    '',
+    `镜头设计规则：整组要混合远景/全景/中景/近景/特写，但每个选择都要服务剧情。远景交代空间，中景交代动作关系，近景和特写交代表情/手部/道具细节；平视用于自然交流，过肩用于视线关系，俯角用于空间总览或弱势压力，低角度/仰角用于力量、压迫或仰望。不要为了丰富而乱用角度。`,
     '',
     `Storyboard layout：整张图是 ${layout} 多宫格，清晰黑色细边框分隔；每一格都是独立 16:9 横向电影画幅，不能压成方图、竖图或窄条。整张图保持无字，只画电影画面；格内和格外都不要放任何可读文字或符号。`,
     '',
@@ -237,13 +266,13 @@ function buildPrompt(group: Shot[], index: number, worldview?: string): PromptGr
     'Scene breakdown：',
     ...panelLines,
     '',
-    'Art direction footer：每格镜头角度要有变化，避免相邻画面重复；近景强调表情，远景强调空间关系，中景强调动作和肢体表演；所有角色脸、服装轮廓和道具必须跨格一致。',
+    'Art direction footer：相邻画面要在景别、动作、视线、前景遮挡、空间纵深或表演节奏上形成清晰差异；角度变化服务剧情，不为炫技乱用俯拍、低角度或鸟瞰。近景强调表情，远景强调空间关系，中景强调动作和肢体表演；所有角色脸、服装轮廓和道具跨格一致。',
     '',
     'Rendering footer：professional storyboard sheet, production-ready, clean readable grid frames, consistent characters, consistent environment, no extra characters, no redesigned props, no unrelated captions, aspect ratio 16:9.',
   ].join('\n')
 
   return {
-    grid_id: `grid_${index}_${group.map((shot) => shot.id.slice(-4)).join('_')}`,
+    grid_id: `grid_${index}_${group.map((shot, shotIndex) => compact(shot.id || shot.shot_code || String(shotIndex + 1)).slice(-4)).join('_')}`,
     index,
     panel_count: panelCount,
     layout,
@@ -277,8 +306,17 @@ function groupShots(shots: Shot[]) {
   return groups
 }
 
-export function buildPromptGrids(shots: Shot[], worldview?: string): PromptGrid[] {
-  return groupShots(shots).map((group, index) => buildPrompt(group, index + 1, worldview))
+export function buildPromptGrids(
+  shots: Shot[],
+  worldview?: string,
+  polishedPrompts: Record<string, { prompt: string; updated_at: string }> = {},
+): PromptGrid[] {
+  return groupShots(shots).map((group, index) => {
+    const grid = buildPrompt(group, index + 1, worldview)
+    const polished = polishedPrompts[grid.grid_id]?.prompt?.trim()
+    // 已有润色稿时，前端只拿到最终稿；基础拆分稿不再暴露给用户。
+    return polished ? { ...grid, prompt: polished, is_polished: true } : { ...grid, is_polished: false }
+  })
 }
 
 export function findPromptGridSource(shots: Shot[], gridId: string, worldview?: string) {
@@ -312,17 +350,20 @@ function buildPolishSystemPrompt() {
     '7. 最终输出绝对不能出现原始后台排序编号或英文编号字样，也不能要求画面里显示编号。只能用“第一格、第二格……”表达九宫格阅读顺序。',
     '8. 每一格都必须像一个单独可生成的电影画面：剧情承接前后格，表演有起势/停顿/反应，人物站位稳定，不能写成镜头清单。',
     '9. 多人物必须写清左/中/右、前景/中景/背景、距离、朝向、视线关系；同一人物跨格位置变化必须有动作原因。',
-    '10. 构图必须电影级：明确景别、机位高度、透视、前景遮挡、纵深、镜头角度、光线方向；节奏有快有慢，动作格更紧，情绪格留停顿。',
+    '10. 构图必须电影级：明确景别、机位高度、透视、前景遮挡、纵深、镜头角度、光线方向；节奏有快有慢，动作格更紧，情绪格留停顿；所有景别和角度都要有剧情理由。',
     '11. 九宫格成图必须是纯画面分镜，整张图无字；格内和格外都不要放任何可读文字或符号。',
     '12. 每一格都必须是独立 16:9 横向电影画幅，不能出现方形格、竖图格或被挤压的窄条画面。',
     '13. 多人物连续场景中，角色连续性靠镜头组维持：全景、中景、过肩和多人镜头要交代全部核心角色位置；脸部特写、手部特写、道具特写只描述真实可见主体，不硬塞其他角色；单主体特写的前后格必须补足其他核心角色的位置或反应。',
-    '14. 景别和拍摄方式必须明显丰富：整组必须混合远景/全景/中景/近景/特写，必须包含低角度、俯拍或高角度、过肩、斜向纵深、前景遮挡/微距特写；相邻格禁止连续平视中近景，整组平视镜头不超过三格。',
+    '14. 景别和拍摄方式必须明显但合理：整组通常混合远景/全景/中景/近景/特写；角度根据故事功能选择，不能为了凑变化强行使用低角度、俯拍或鸟瞰。相邻格如果都是平视中近景，必须有明确的对白/反应逻辑，否则要改为更合适的构图。',
+    '15. 参考 storyboard-prompt-builder 的节奏：前几格建立空间，中间格推进冲突或动作，后几格给情绪峰值、角色反应和余韵；根据情绪插入空间镜头、道具特写、背影、环境留白，但不能新增剧情。',
+    '16. prompt 要适合直接给 Nano Banana / GPT Image 2：输出自然连续的图像描述，少写后台解释，不要出现“请你、必须、禁止、模型、生成时”等命令口吻。',
     '',
     '输出要求：只输出润色后的完整 prompt 文本，不要 JSON，不要解释，不要 Markdown 标题。',
   ].join('\n')
 }
 
 function buildPolishUserPrompt(input: { grid: PromptGrid; shots: Shot[]; worldview?: string }) {
+  const characters = assetNames(input.shots, 'character')
   const shotText = input.shots.map((shot, index) => ({
     grid_order: index + 1,
     scene: shot.scene,
@@ -339,6 +380,9 @@ function buildPolishUserPrompt(input: { grid: PromptGrid; shots: Shot[]; worldvi
     `【项目世界观】\n${cleanWorldview(input.worldview) || '未提供，按剧本和参考图执行。'}`,
     '',
     `【多宫格规格】\n第 ${input.grid.index} 组；${input.grid.panel_count} 宫格；layout=${input.grid.layout}。注意：原始后台排序编号只供系统内部使用，禁止写入最终 prompt，也禁止出现在画面中。`,
+    characters.length > 1
+      ? `【核心角色站位追踪】\n${characterPositionContract(characters)}`
+      : '',
     '',
     `【基础多宫格提示词（可参考但需要重写得更自然）】\n${input.grid.prompt}`,
     '',
@@ -349,7 +393,8 @@ function buildPolishUserPrompt(input: { grid: PromptGrid; shots: Shot[]; worldvi
     '然后依次写：项目世界观硬约束、资产引用说明、3D 动画电影风格、多宫格版式说明、九宫格逐格画面、生成质量要求。',
     '逐格画面只能用“第一格、第二格……”表达阅读顺序，不要写任何后台排序编号或英文编号字样。',
     '每一格都必须是独立 16:9 横向电影画幅，不能压成方图、竖图或窄条。',
-    '景别和拍摄方式要先做整体编排：远景/全景负责空间，中景负责动作，近景/特写负责情绪；必须穿插低角度、俯拍/高角度、过肩、斜向纵深、前景遮挡或微距特写，不能通篇平视中近景。',
+    '景别和拍摄方式要先做整体编排：远景/全景负责空间，中景负责动作，近景/特写负责情绪；过肩、俯角、低角度、POV、斜向纵深、前景遮挡或微距特写都要按剧情功能使用，不能为了多样性瞎编。',
+    '逐格节奏按三段组织：开头建立空间和人物关系，中段推进动作/冲突/对白，结尾保留情绪峰值、反应或余韵。根据情绪适当加入空镜、道具特写、背影停顿或环境留白，但只能服务当前故事。',
     '逐格画面要比基础版更顺畅，减少重复字段，但每格必须保留景别、机位、构图、站位/悬浮位置、动作、表情、光线、连续关系。',
     '每格都要像单个镜头的完整图像提示词：剧情不断、表演丰富、站位稳定、透视准确、前景/中景/背景清楚。',
     '如果本组有多个核心角色，不要让观众丢失角色位置：全景/中景/过肩/多人镜头要交代全部核心角色；脸部、手部、道具特写可以只拍一个主体，但前后格必须补足其他角色的位置或反应。',

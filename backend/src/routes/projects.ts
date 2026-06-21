@@ -5,11 +5,13 @@ import {
   createProject,
   deleteProject,
   listBackups,
+  listDeletedProjects,
   listProjects,
   readProject,
   readProjectDetail,
   replaceShots,
   restoreBackup,
+  restoreDeletedProject,
   writeProject,
 } from '../services/fileStore.js'
 import { buildPromptGrids, findPromptGridSource, polishPromptGrid } from '../services/promptGridBuilder.js'
@@ -27,6 +29,23 @@ export async function projectsRoutes(fastify: FastifyInstance) {
     return reply.code(201).send(await createProject(title))
   })
 
+  fastify.get('/projects/trash', async (request, reply) => {
+    if (!requireRole(request, reply, ['admin'])) return reply
+    return listDeletedProjects()
+  })
+
+  fastify.post<{ Params: { trashId: string } }>('/projects/trash/:trashId/restore', async (request, reply) => {
+    if (!requireRole(request, reply, ['admin'])) return reply
+    try {
+      return await restoreDeletedProject(request.params.trashId)
+    } catch (err) {
+      const message = err instanceof Error && err.message === 'PROJECT_ALREADY_EXISTS'
+        ? '同 ID 项目已经存在，无法恢复'
+        : '回收站项目不存在'
+      return reply.code(404).send({ error: 'RESTORE_DELETED_PROJECT_FAILED', message })
+    }
+  })
+
   fastify.get<{ Params: { id: string } }>('/projects/:id', async (request, reply) => {
     if (!requireUser(request, reply)) return reply
     try {
@@ -40,7 +59,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
     if (!requireUser(request, reply)) return reply
     try {
       const detail = await readProjectDetail(request.params.id)
-      return buildPromptGrids(detail.shots, detail.worldview)
+      return buildPromptGrids(detail.shots, detail.worldview, detail.prompt_grid_prompts)
     } catch {
       return reply.code(404).send({ error: 'NOT_FOUND', message: '项目不存在' })
     }
@@ -55,6 +74,14 @@ export async function projectsRoutes(fastify: FastifyInstance) {
         const source = findPromptGridSource(detail.shots, request.params.gridId, detail.worldview)
         if (!source) return reply.code(404).send({ error: 'NOT_FOUND', message: '多宫格不存在' })
         const prompt = await polishPromptGrid({ ...source, worldview: detail.worldview })
+        const project = await readProject(request.params.id)
+        const timestamp = new Date().toISOString()
+        project.prompt_grid_prompts = {
+          ...(project.prompt_grid_prompts ?? {}),
+          [source.grid.grid_id]: { prompt, updated_at: timestamp },
+        }
+        project.updated_at = timestamp
+        await writeProject(project)
         return { prompt }
       } catch (err) {
         const message = err instanceof Error ? err.message : '润色失败'

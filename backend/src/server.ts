@@ -45,7 +45,7 @@ await fastify.register(cors, {
   credentials: true,
 })
 await fastify.register(multipart, {
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: config.uploadMaxBytes },
 })
 
 fastify.get('/health', async () => ({ ok: true }))
